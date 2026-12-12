@@ -145,8 +145,8 @@ describe('HTML structure - subpages', () => {
 
   it('home and projects use the same content-page alignment as project details', () => {
     for (const html of [indexHtml, projectsHtml]) {
-      expect(html).toContain('--container: calc(var(--width-prose) + ((var(--width-wide) - var(--width-prose)) / 4.236) + 14rem)');
-      expect(html).toContain('--chrome-container: calc(var(--width-prose) + ((var(--width-wide) - var(--width-prose)) / 4.236) + 14rem)');
+      expect(html).toContain('--container: var(--width-content)');
+      expect(html).toContain('--chrome-container: var(--width-content)');
     }
   });
 
@@ -155,7 +155,7 @@ describe('HTML structure - subpages', () => {
     // now-playing widget has room (see about.astro `containerWidth`)...
     expect(aboutHtml).toContain('--container: calc(var(--width-prose) + (2 * (18rem + 2rem)))');
     // ...while chrome="project-detail" keeps the header/nav on the content rail.
-    expect(aboutHtml).toContain('--chrome-container: calc(var(--width-prose) + ((var(--width-wide) - var(--width-prose)) / 4.236) + 14rem)');
+    expect(aboutHtml).toContain('--chrome-container: var(--width-content)');
   });
 
   it('all pages have footer', () => {

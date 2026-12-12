@@ -12,6 +12,12 @@ import SocialLinks from './SocialLinks.astro';
 import ThemeToggle from './ThemeToggle.astro';
 import { siteData } from '../lib/siteData';
 
+interface Props {
+  publicSite?: string;
+}
+
+const { publicSite = '' } = Astro.props;
+
 // Single source of truth for site navigation. Both desktop and mobile menus
 // loop over this array, so adding a page here updates both experiences.
 const navLinks = [
@@ -34,7 +40,7 @@ const normalizedCurrentPath = currentPath === '/' ? '/' : `${currentPath.replace
 
     <div class="flex items-center gap-4">
       {/* Short mono wordmark doubles as the home link. */}
-      <a href="/" class="font-mono text-2xl font-semibold text-[var(--color-text)] no-underline hover:text-[var(--color-accent)]">
+      <a href={`${publicSite}/`} class="font-mono text-2xl font-semibold text-[var(--color-text)] no-underline hover:text-[var(--color-accent)]">
         {siteData.wordmark}
       </a>
       <SocialLinks />
@@ -58,10 +64,10 @@ const normalizedCurrentPath = currentPath === '/' ? '/' : `${currentPath.replace
         <li>
           {/* class:list is Astro's built-in helper for conditional class names. */}
           <a
-            href={href}
+            href={`${publicSite}${href}`}
             class:list={[
               'inline-block text-xl no-underline',
-              normalizedCurrentPath === href
+              !publicSite && normalizedCurrentPath === href
                 ? 'text-[var(--color-accent)]'
                 : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
             ]}
@@ -105,10 +111,10 @@ const normalizedCurrentPath = currentPath === '/' ? '/' : `${currentPath.replace
       {navLinks.map(({ href, label }) => (
         <li>
           <a
-            href={href}
+            href={`${publicSite}${href}`}
             class:list={[
               'block px-5 py-3 text-lg no-underline',
-              normalizedCurrentPath === href
+              !publicSite && normalizedCurrentPath === href
                 ? 'text-[var(--color-accent)]'
                 : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
             ]}

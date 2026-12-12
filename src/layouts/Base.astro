@@ -45,7 +45,7 @@ const { title, description = siteData.description, width = 'prose', chrome = 'pr
 
 // Resolve page width to CSS variables. The actual tokens live in global.css so
 // layout math stays centralized in the design system.
-const contentRailWidth = 'calc(var(--width-prose) + ((var(--width-wide) - var(--width-prose)) / 4.236) + 14rem)';
+const contentRailWidth = 'var(--width-content)';
 // Project detail pages center the prose column and place the Table of Contents in
 // the right gutter. The container fits a symmetric rail — prose plus a matching
 // gutter (ToC width + gap) on each side — so the reading column lands dead-center.

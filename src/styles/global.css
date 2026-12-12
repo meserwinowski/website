@@ -161,6 +161,7 @@
 /* `html` carries the background too, so view-transition snapshots never reveal
    the browser's white canvas mid-crossfade. */
 html {
+  --width-content: calc(var(--width-prose) + ((var(--width-wide) - var(--width-prose)) / 4.236) + 14rem);
   background-color: var(--color-bg);
 }
 

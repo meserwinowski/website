@@ -1,0 +1,60 @@
+---
+import '../../src/styles/global.css';
+import Header from '../../src/components/Header.astro';
+import Footer from '../../src/components/Footer.astro';
+import favicon from '../../public/favicon.svg?url';
+
+interface Props {
+  title: string;
+  signingIn?: boolean;
+}
+
+const { title, signingIn = false } = Astro.props;
+const publicSite = 'https://www.mattserwinowski.com';
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="strict-origin" />
+    <link rel="icon" href={favicon} type="image/svg+xml" />
+    <link rel="license" href="/login-assets/inter-OFL.txt" />
+    <link rel="license" href="/login-assets/jetbrains-mono-OFL.txt" />
+    <title>{title}</title>
+    <script>
+      document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark';
+    </script>
+  </head>
+  <body class="grid min-h-svh grid-rows-[auto_1fr_auto] [--chrome-container:var(--width-content)]">
+    <Header publicSite={publicSite} />
+    <main class="grid place-items-center px-6 py-12">
+      <section class="w-full max-w-md rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-6 text-center sm:p-8" aria-labelledby="staging-title">
+        <p class="font-mono text-sm text-[var(--color-muted)]">Access staging</p>
+        <slot />
+      </section>
+    </main>
+    <Footer publicSite={publicSite} feedLinkOnly={signingIn} />
+  </body>
+</html>
+
+<style is:global>
+  @font-face {
+    font-family: "Inter";
+    src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "JetBrains Mono";
+    src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 100 800;
+    font-display: swap;
+  }
+</style>

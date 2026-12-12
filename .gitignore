@@ -9,6 +9,7 @@ deploy.env
 
 # Dependencies
 node_modules
+/access-gateway/**/__pycache__/
 
 # Build output
 dist
