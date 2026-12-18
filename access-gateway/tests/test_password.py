@@ -1,9 +1,10 @@
+import io
 import json
 import re
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 from secrets import token_urlsafe
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from werkzeug.security import generate_password_hash
 
+from access_gateway.__main__ import main
 from access_gateway.password import create_app
 from access_gateway.registry import MAX_SESSION_DAYS
 from access_gateway.state import LOGIN_LIMIT, initialize_state
@@ -132,6 +134,22 @@ class SharedPasswordTests(unittest.TestCase):
             db.execute("INSERT INTO app_sessions VALUES ('family-game', 2)")
         self.assertEqual(self.send(VERIFY).status_code, 401)
         self.assertEqual(self.send(VERIFY, host=OTHER).status_code, 204)
+
+    def test_cli_revocation_invalidates_version_one_cookie_without_gateway_restart(self):
+        self.assertEqual(self.login().status_code, 303)
+        self.assertEqual(self.login(host=OTHER).status_code, 303)
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(db.execute("SELECT * FROM app_sessions").fetchall(), [])
+        self.assertEqual(self.send(VERIFY).status_code, 204)
+        with patch("sys.argv", [
+            "access_gateway", "revoke-sessions", "--registry", str(self.registry),
+            "--state", str(self.state), "family-game",
+        ]), redirect_stdout(io.StringIO()):
+            main()
+        self.assertEqual(self.send(VERIFY).status_code, 401)
+        self.assertEqual(self.send(VERIFY, host=OTHER).status_code, 204)
+        self.assertEqual(self.login().status_code, 303)
+        self.assertEqual(self.send(VERIFY).status_code, 204)
 
     def test_untrusted_or_unregistered_hosts_fail_closed_and_db_loss_does_not_create_state(self):
         self.login()

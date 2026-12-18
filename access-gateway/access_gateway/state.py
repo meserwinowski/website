@@ -98,6 +98,35 @@ def session_version(path: Path, app_id: str) -> int:
         return row[0] if row else 1
 
 
+def revoke_sessions(path: Path, app_id: str) -> int:
+    with _open_state(path, writable=True) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        return db.execute(
+            """
+            INSERT INTO app_sessions (app_id, session_version) VALUES (?, 2)
+            ON CONFLICT (app_id) DO UPDATE SET session_version = session_version + 1
+            RETURNING session_version
+            """,
+            (app_id,),
+        ).fetchone()[0]
+
+
+def backup_state(path: Path, output: Path) -> None:
+    with _open_state(path) as source:
+        _check_private_directory(output)
+        fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with closing(sqlite3.connect(f"{output.absolute().as_uri()}?mode=rw", uri=True)) as destination:
+                source.backup(destination)
+            os.fsync(fd)
+        except BaseException:
+            output.unlink()
+            raise
+        finally:
+            os.close(fd)
+
+
 def take_login_attempt(path: Path, app_id: str, client_ip: str, now: int) -> bool:
     window = now // LOGIN_WINDOW
     with _open_state(path, writable=True) as db, db:

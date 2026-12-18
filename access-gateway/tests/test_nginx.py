@@ -99,7 +99,10 @@ class NginxTests(unittest.TestCase):
         site += f"server {{ listen 127.0.0.1:{self.port}; server_name public.example.test; return 200 public; }}"
         shutil.copytree(ROOT / "nginx", self.directory / "access-gateway/nginx")
         (self.directory / "nginx.conf").write_text(
-            "error_log stderr; pid nginx.pid; events {} http {" + site + "}", encoding="utf-8"
+            "error_log stderr; pid nginx.pid; events {} http {"
+            "access_log off; client_body_temp_path body; proxy_temp_path proxy; "
+            "fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; "
+            + site + "}", encoding="utf-8"
         )
         arguments = [nginx, "-p", str(self.directory), "-c", "nginx.conf"]
         (self.directory / "logs").mkdir()

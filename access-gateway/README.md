@@ -105,10 +105,52 @@ Roll back to an earlier protected config or disable the host, never to an
 unguarded app route.
 
 Store referenced secrets as private, owner-owned `0600` files, one per reference.
-Generate the password hash with Werkzeug's `generate_password_hash` using
-`method="scrypt:32768:8:1"` and the default salt length, and generate each app's
-distinct signing key with `secrets.token_urlsafe(32)`. Keep passwords out of shell
-arguments, logs and registry files.
+Use the owner CLI below to generate the scrypt password hash and distinct session
+signing key. Keep passwords out of shell arguments, logs and registry files.
+
+## Shared-password owner CLI
+
+Run these commands from `access-gateway/` as the owner of the private secret and
+state files. `APP_ID` must exist in the specified registry and use
+`shared-password` authentication; disabled apps can be provisioned before rollout.
+The commands do not change the registry or enable apps.
+
+```sh
+python3 -m access_gateway set-password \
+  --registry /path/to/private/registry.json \
+  --secrets-dir /path/to/private/secrets family-game
+
+python3 -m access_gateway rotate-key \
+  --registry /path/to/private/registry.json \
+  --secrets-dir /path/to/private/secrets family-game
+
+python3 -m access_gateway revoke-sessions \
+  --registry /path/to/private/registry.json \
+  --state /path/to/private/state.sqlite3 family-game
+```
+
+- `set-password` prompts twice with input hidden. For automation, add
+  `--password-stdin` and supply one line through a private pipe or redirected
+  input, never a password argument or a shell command containing the password.
+  Only the first line is read; its terminating newline is removed, but spaces
+  are preserved. Empty passwords and passwords over 1024 UTF-8 bytes are rejected.
+  The command stores a Werkzeug `scrypt:32768:8:1` hash, never plaintext.
+- `rotate-key` generates a fresh `secrets.token_urlsafe(32)` signing key, checking
+  against existing keys for all shared-password apps, including disabled apps.
+  Provision each app's key before starting the gateway.
+- Both secret commands require an existing, current-user-owned `0700` secrets
+  directory that is not a symlink. They refuse linked or unsafe existing target
+  files and atomically replace the referenced secret using a synced `0600`
+  temporary file. Neither passwords, hashes nor signing keys are printed.
+  **Restart/reload all running gateway workers after `set-password` or
+  `rotate-key`**: workers hold these secrets in memory. A password change alone
+  does not revoke already-issued sessions. Key rotation invalidates old signed
+  sessions once workers reload the key.
+- `revoke-sessions` increments the app's session version transactionally. The
+  first revocation sets it to **2**, invalidating sessions issued with the
+  implicit initial version of 1. It prints the new version and takes effect
+  **immediately, without a gateway restart**, on the next verification. Other
+  apps' sessions are unaffected, and users can sign in again.
 
 ## Local state
 
@@ -120,3 +162,21 @@ databases with an unknown schema or unsafe file permissions. The gateway does
 not recreate missing state at runtime. If the database is lost or restored from
 an older snapshot, rotate the shared-session signing keys before resuming
 traffic so previously revoked sessions cannot become valid again.
+
+Back up initialized state while the gateway is live using SQLite's online backup
+API (rather than copying the database file, which may omit active WAL data):
+
+```sh
+python3 -m access_gateway backup-state \
+  --state /path/to/private/state.sqlite3 \
+  --output /path/to/private/backups/state-2026-12-18.sqlite3
+```
+
+The source must pass the same private directory, private file and schema-version
+checks used at runtime. The output's parent must already exist, be owned by the
+current user, have mode `0700`, and not be a symlink. The command creates a new
+`0600` backup exclusively; it refuses any existing output, including dangling
+symlinks, and never overwrites a previous backup. No restart is required to back
+up state. Backups contain revocation and rate-limit state, not the registry or
+secret files; retain those separately in private storage. When restoring state,
+follow the signing-key rotation requirement above.
