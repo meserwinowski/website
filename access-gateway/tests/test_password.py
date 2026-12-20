@@ -10,10 +10,11 @@ from pathlib import Path
 from secrets import token_urlsafe
 from unittest.mock import patch
 
+from flask import g
 from werkzeug.security import generate_password_hash
 
 from access_gateway.__main__ import main
-from access_gateway.password import create_app
+from access_gateway.password import _FORM_SLOT, _HOST_SLOT, _form, create_app
 from access_gateway.registry import MAX_SESSION_DAYS
 from access_gateway.state import LOGIN_LIMIT, initialize_state
 
@@ -234,6 +235,57 @@ class SharedPasswordTests(unittest.TestCase):
         self.assertEqual(signed_in.location, f"https://{GAME}/play")
         self.assertNotIn("script-src", signed_in.headers["Content-Security-Policy"])
         self.assertEqual(self.send(VERIFY).status_code, 204)
+
+    def test_branded_login_replaces_all_hostname_slots_with_exact_primary_or_alias(self):
+        page = self.registry.parent / "login.html"
+        page.write_text(f"<p>{_HOST_SLOT}</p><h1>Sign in</h1>{_FORM_SLOT}<footer>{_HOST_SLOT}</footer>")
+        self.client = self.make_client(login_page_path=page)
+        for host in (GAME, ALIAS):
+            with self.subTest(host=host):
+                response = self.send(LOGIN, host=host)
+                self.assertEqual(response.status_code, 200)
+                rendered = response.get_data(as_text=True)
+                self.assertIn(f"<p>{host}</p>", rendered)
+                self.assertIn(f"<footer>{host}</footer>", rendered)
+                self.assertNotIn(_HOST_SLOT, rendered)
+                self.assertNotIn(_FORM_SLOT, rendered)
+                invalid = self.send(LOGIN, host=host, method="POST", data={
+                    "csrf": self.csrf(host=host), "password": "wrong",
+                })
+                self.assertEqual(invalid.status_code, 401)
+                self.assertIn(f"<p>{host}</p>", invalid.get_data(as_text=True))
+
+    def test_custom_branded_template_without_hostname_slot_remains_supported(self):
+        page = self.registry.parent / "login.html"
+        page.write_text(f"<h1>Custom sign in</h1>{_FORM_SLOT}")
+        self.client = self.make_client(login_page_path=page)
+        response = self.send(LOGIN)
+        self.assertEqual(response.status_code, 200)
+        rendered = response.get_data(as_text=True)
+        self.assertIn("<h1>Custom sign in</h1>", rendered)
+        self.assertIn('action="/login" method="post"', rendered)
+        self.assertNotIn(_FORM_SLOT, rendered)
+
+    def test_hostname_slot_escapes_html_even_if_rendered_outside_registry_validation(self):
+        # Real hosts are validated DNS names; exercise escaping independently.
+        app = create_app(self.registry, self.registry.parent, self.state, ["192.0.2.10"])
+        with app.test_request_context(LOGIN):
+            g.access_host = '<script>alert("x")</script>&\''
+            response = _form("/", page=f"<p>{_HOST_SLOT}</p>{_FORM_SLOT}{_HOST_SLOT}")
+        rendered = response.get_data(as_text=True)
+        escaped = '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;&#x27;'
+        self.assertIn(f"<p>{escaped}</p>", rendered)
+        self.assertEqual(rendered.count(escaped), 2)
+        self.assertNotIn("<script>", rendered)
+        self.assertNotIn(_HOST_SLOT, rendered)
+
+    def test_custom_branded_template_still_requires_exactly_one_form_slot(self):
+        page = self.registry.parent / "login.html"
+        for slots in (0, 2):
+            with self.subTest(slots=slots):
+                page.write_text(_HOST_SLOT + _FORM_SLOT * slots)
+                with self.assertRaisesRegex(ValueError, "exactly one password form slot"):
+                    self.make_client(login_page_path=page)
 
     def test_unsafe_return_paths_are_discarded(self):
         for path in ("//other.example.test/", "/%5cother.example.test/"):

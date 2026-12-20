@@ -1,3 +1,4 @@
+import html
 import os
 import re
 import sqlite3
@@ -27,6 +28,7 @@ _PASSWORD_HASH = re.compile(r"scrypt:32768:8:1\$[A-Za-z0-9]{16}\$[0-9a-f]{128}")
 _DAY = 86400
 _ACCESS_PREFIX = "/_access"
 _FORM_SLOT = '<template id="access-password-form"></template>'
+_HOST_SLOT = '<template id="access-hostname"></template>'
 
 
 def _read_secret(directory: Path, ref: str) -> str:
@@ -82,11 +84,12 @@ def _form(next_path: str, *, invalid: bool = False, page: str | None = None):
     fields = dict(csrf=csrf, next_path=next_path, invalid=invalid)
     if page is None:
         g.style_nonce = token_urlsafe(24)
-        html = render_template("password.html", **fields, hostname=g.access_host, style_nonce=g.style_nonce)
+        rendered = render_template("password.html", **fields, hostname=g.access_host, style_nonce=g.style_nonce)
     else:
         g.branded_login = True
-        html = page.replace(_FORM_SLOT, render_template("password-form.html", **fields), 1)
-    response = make_response(html, 401 if invalid else 200)
+        rendered = page.replace(_HOST_SLOT, html.escape(g.access_host, quote=True))
+        rendered = rendered.replace(_FORM_SLOT, render_template("password-form.html", **fields), 1)
+    response = make_response(rendered, 401 if invalid else 200)
     if new_token:
         _cookie(response, _CSRF_COOKIE, csrf, 3600, "Strict")
     return response
