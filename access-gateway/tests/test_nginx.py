@@ -33,6 +33,7 @@ class FixtureApp(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.server.requests.append(("GET", self.path))
         if self.headers.get("Upgrade") == "websocket" and self.headers.get("Connection") == "upgrade":
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
@@ -49,6 +50,7 @@ class FixtureApp(BaseHTTPRequestHandler):
         self.respond(body)
 
     def do_POST(self):
+        self.server.requests.append(("POST", self.path))
         self.respond(self.rfile.read(int(self.headers["Content-Length"])))
 
     def respond(self, body):
@@ -72,6 +74,8 @@ class NginxTests(unittest.TestCase):
         nginx = str(Path(nginx).resolve())
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture_app = ThreadingHTTPServer(("127.0.0.1", 0), FixtureApp)
+        fixture_app.requests = []
+        self.fixture_app = fixture_app
         self.addCleanup(fixture_app.server_close)
         thread = threading.Thread(target=fixture_app.serve_forever, daemon=True)
         thread.start()
@@ -82,6 +86,19 @@ class NginxTests(unittest.TestCase):
         while gateway_port == self.port:
             gateway_port = _available_port()
         gateway_env = self.gateway_environment()
+        self.login_root = self.directory / "login-ui"
+        (self.login_root / "login").mkdir(parents=True)
+        (self.login_root / "login-assets").mkdir()
+        self.template = (
+            '<!doctype html><title>Sign in</title>'
+            '<link rel="stylesheet" href="/login-assets/login.css">'
+            '<p><template id="access-hostname"></template></p><h1>Sign in</h1>'
+            '<template id="access-password-form"></template>'
+        )
+        login_page = self.login_root / "login/index.html"
+        login_page.write_text(self.template, encoding="utf-8")
+        (self.login_root / "login-assets/login.css").write_text("/* synthetic login asset */", encoding="utf-8")
+        gateway_env["ACCESS_LOGIN_PAGE"] = str(login_page)
         self.gateway = self.start(
             "gateway",
             [
@@ -95,6 +112,13 @@ class NginxTests(unittest.TestCase):
         example = (ROOT / "nginx/protected-host.example.conf").read_text(encoding="utf-8")
         site = example.replace(":8080", f":{self.port}").replace(":8081", f":{gateway_port}")
         site = site.replace(":8082", f":{fixture_app.server_port}")
+        site = site.replace(
+            "# set $access_login_assets_root /path/to/private/login-ui/dist;",
+            f"set $access_login_assets_root {self.login_root};",
+        ).replace(
+            "# include access-gateway/nginx/login-assets.conf;",
+            "include access-gateway/nginx/login-assets.conf;",
+        )
         site += site[site.rindex("\nserver {"):].replace(HOST, ALIAS)
         site += f"server {{ listen 127.0.0.1:{self.port}; server_name public.example.test; return 200 public; }}"
         shutil.copytree(ROOT / "nginx", self.directory / "access-gateway/nginx")
@@ -184,6 +208,86 @@ class NginxTests(unittest.TestCase):
         self.assertEqual(self.send("/_access/logout")[0], 404)
         self.assertEqual(self.send("/", host="unknown.example.test")[0], 421)
         self.assertEqual(self.send("/", host="public.example.test")[2], b"public")
+        self.check_authenticated_forwarding()
+
+    def test_branded_login_injects_each_server_name_and_supports_sign_in_and_sign_out(self):
+        for host in (HOST, ALIAS):
+            with self.subTest(host=host):
+                status, headers, form = self.send("/login", host=host, headers={"X-Access-Host": "forged.example.test"})
+                self.assertEqual(status, 200)
+                self.assertIn(f"<p>{host}</p>".encode(), form)
+                self.assertIn(b"<title>Sign in</title>", form)
+                self.assertNotIn(b'<template id="access-hostname">', form)
+                self.assertNotIn(b'<template id="access-password-form">', form)
+                for directive in (
+                    "default-src 'none'", "style-src 'self'", "script-src 'self'",
+                    "font-src 'self'", "img-src 'self'", "form-action 'self'",
+                ):
+                    self.assertIn(directive, headers["Content-Security-Policy"])
+                self.assertNotIn("'unsafe-inline'", headers["Content-Security-Policy"])
+                self.assertEqual(headers["Referrer-Policy"], "strict-origin")
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', form)[1].decode()
+                csrf_cookie = headers["Set-Cookie"].split(";", 1)[0]
+                status, headers, _ = self.send(
+                    "/login", host=host, method="POST",
+                    headers={
+                        "Cookie": csrf_cookie, "Content-Type": "application/x-www-form-urlencoded",
+                        "Origin": f"https://{host}",
+                    },
+                    body=urlencode({"csrf": csrf, "password": PASSWORD, "next": "/play"}),
+                )
+                self.assertEqual(status, 303)
+                self.assertEqual(headers["Location"], f"https://{host}/play")
+                cookie = headers["Set-Cookie"].split(";", 1)[0]
+                self.assertEqual(self.send("/play", host=host, headers={"Cookie": cookie})[0], 200)
+                status, headers, _ = self.send(
+                    "/login", host=host, method="POST",
+                    headers={
+                        "Cookie": cookie, "Content-Type": "application/x-www-form-urlencoded",
+                        "Origin": f"https://{host}",
+                    }, body=urlencode({"intent": "sign-out"}),
+                )
+                self.assertEqual(status, 303)
+                self.assertEqual(headers["Location"], f"https://{host}/login")
+                expired = SimpleCookie(headers["Set-Cookie"])["__Host-website-access"]
+                self.assertEqual((expired.value, expired["max-age"]), ("", "0"))
+                self.assertEqual(self.send("/play", host=host, headers={"Cookie": f"{expired.key}={expired.value}"})[0], 401)
+
+    def test_login_assets_are_anonymous_read_only_and_never_hit_app_backend(self):
+        for host in (HOST, ALIAS):
+            with self.subTest(host=host):
+                status, headers, body = self.send("/login-assets/login.css", host=host)
+                self.assertEqual((status, body), (200, b"/* synthetic login asset */"))
+                self.assertEqual(headers["Content-Type"], "text/css")
+                self.assertEqual(headers.get_all("Cache-Control"), ["no-cache"])
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(headers["Referrer-Policy"], "strict-origin")
+                status, headers, body = self.send("/login-assets/login.css", host=host, method="HEAD")
+                self.assertEqual((status, body), (200, b""))
+                status, headers, _ = self.send("/login-assets/login.css", host=host, method="POST", body="ignored")
+                self.assertEqual(status, 403)
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(self.send("/login-assets/missing.css", host=host)[0], 404)
+                self.assertEqual(self.send("/login-assets/", host=host)[0], 404)
+        self.assertEqual(self.fixture_app.requests, [])
+        self.stop(self.gateway)
+        self.assertEqual(self.send("/login-assets/login.css")[0], 200)
+        self.assertEqual(self.fixture_app.requests, [])
+
+    def test_raw_login_template_is_not_exposed_by_static_location_or_traversal(self):
+        for host in (HOST, ALIAS):
+            for path in (
+                "/login/index.html", "/login-assets/../login/index.html",
+                "/login-assets/%2e%2e/login/index.html",
+            ):
+                with self.subTest(host=host, path=path):
+                    status, _, body = self.send(path, host=host)
+                    self.assertEqual(status, 401)
+                    self.assertNotIn(b'<template id="access-password-form">', body)
+                    self.assertNotIn(b'<template id="access-hostname">', body)
+        self.assertEqual(self.fixture_app.requests, [])
+
+    def check_authenticated_forwarding(self):
         upgrade = {"Connection": "Upgrade", "Upgrade": "websocket"}
         self.assertEqual(self.send("/ws", headers=upgrade)[0], 401)
 

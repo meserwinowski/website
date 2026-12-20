@@ -8,6 +8,7 @@
     "prebuild": "node scripts/generate-card-thumbnails.mjs",
     "build": "node --disable-warning=DEP0205 node_modules/astro/bin/astro.mjs build",
     "build:staging": "node --disable-warning=DEP0205 node_modules/astro/bin/astro.mjs build --config access-gateway/staging/astro.config.mjs",
+    "build:login": "node --disable-warning=DEP0205 node_modules/astro/bin/astro.mjs build --config access-gateway/login-ui/astro.config.mjs",
     "preview": "node --disable-warning=DEP0205 node_modules/astro/bin/astro.mjs preview --host",
     "sync": "node scripts/run-local-script.mjs sync",
     "content:assemble": "node scripts/content-pipeline.mjs assemble",

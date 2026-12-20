@@ -87,16 +87,31 @@ gateway port or enable WSGI proxy-header overrides that replace that peer.
   session. Use `Referrer-Policy: strict-origin` on the form's page so browsers
   retain the HTTPS origin on the POST. `/logout` is not a gateway route.
 
-The staging-only Astro fixture and sign-in page reuse the site's header, footer and stylesheet.
-It bundles Inter and JetBrains Mono locally so staging makes no font requests
-to third parties.
-From the repository root with the usual site inputs assembled, build it with
-`npm run build:staging`. It writes only to `access-gateway/staging/dist/`;
-the public Astro build never includes it. To opt in to the branded sign-in page,
-set `ACCESS_LOGIN_PAGE` to the built `login/index.html` on a trusted read-only
-mount. The gateway inserts the password form server-side and never serves the
-unrendered template. Permit anonymous access only to the fixture's presentation
-assets under `/login-assets/`; don't put application files in that directory.
+Build the standalone branded sign-in page from the repository root with
+`npm run build:login` (using the existing npm dependencies). It writes only
+`login/index.html` and `login-assets/*` to `access-gateway/login-ui/dist/`, reusing
+the site's header, footer and stylesheet and bundling Inter and JetBrains Mono
+with their OFL licenses locally. CSS, scripts, fonts and the favicon are external
+same-origin assets, not inline or third-party requests. The public Astro build
+does not include this output. `npm run build:staging` still builds the separate
+signed-in fixture and the same login page to `access-gateway/staging/dist/`.
+
+To opt in, mount the build output read-only and set `ACCESS_LOGIN_PAGE` to its
+`login/index.html`. Restart/reload gateway workers after changing the template.
+The gateway inserts the real password form and the exact validated primary or
+alias hostname server-side. Custom templates must have exactly one
+`<template id="access-password-form"></template>`; optional
+`<template id="access-hostname"></template>` slots are all replaced with escaped
+hostname text. Templates without hostname slots remain supported.
+
+In each opted-in protected nginx server block, set `$access_login_assets_root`
+to the mounted **dist directory** (not its `login-assets` child) and include
+`nginx/login-assets.conf`, as shown commented in `protected-host.example.conf`.
+Only `/login-assets/` is anonymous, with GET/HEAD only, no directory listing,
+`no-cache`, `nosniff`, and `strict-origin` headers. Never add an anonymous location
+for `/login/` or serve the raw `login/index.html`: `/login` itself must proxy to
+the gateway. Keep only presentation assets in `login-assets`, without symlinks
+or application files, and keep registry, secrets and state outside the build.
 
 Before rollout, run `nginx -t` against the exact host configuration and verify
 denials and redirects over staging HTTPS. Do not activate DNS or live routing
