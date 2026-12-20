@@ -1,5 +1,6 @@
 import getpass
 import os
+import re
 import secrets
 import stat
 import sys
@@ -7,10 +8,10 @@ import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
-from werkzeug.security import generate_password_hash
-
-from .password import _SESSION_KEY
 from .registry import RegistryError, SharedPassword, load_registry
+
+
+SESSION_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 
 
 class OwnerError(ValueError):
@@ -95,6 +96,8 @@ def _password(password_stdin: bool) -> str:
 
 
 def set_password(registry_path: Path, secrets_dir: Path, app_id: str, *, password_stdin: bool = False) -> None:
+    from werkzeug.security import generate_password_hash
+
     _, app = shared_password_app(registry_path, app_id)
     with _secrets_directory(secrets_dir) as directory:
         _check_target(directory, app.auth.password_hash_ref)
@@ -123,7 +126,7 @@ def rotate_key(registry_path: Path, secrets_dir: Path, app_id: str) -> None:
                     key = file.read(257).decode("ascii").removesuffix("\n")
                 except UnicodeError:
                     raise OwnerError("invalid existing signing key format") from None
-                if not _SESSION_KEY.fullmatch(key):
+                if not SESSION_KEY_PATTERN.fullmatch(key):
                     raise OwnerError("invalid existing signing key format")
                 used_keys.add(key)
         key = secrets.token_urlsafe(32)

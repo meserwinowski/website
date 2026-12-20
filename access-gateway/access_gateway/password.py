@@ -15,6 +15,7 @@ from flask import Flask, abort, g, make_response, redirect, render_template, req
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash
 
+from .owner import SESSION_KEY_PATTERN as _SESSION_KEY
 from .registry import MAX_SESSION_DAYS, SharedPassword, load_registry
 from .state import StateError, session_version, take_login_attempt
 
@@ -22,7 +23,6 @@ from .state import StateError, session_version, take_login_attempt
 _SESSION_COOKIE = "__Host-website-access"
 _CSRF_COOKIE = "__Host-website-access-csrf"
 _CSRF_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-_SESSION_KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
 _PASSWORD_HASH = re.compile(r"scrypt:32768:8:1\$[A-Za-z0-9]{16}\$[0-9a-f]{128}")
 _DAY = 86400
 _ACCESS_PREFIX = "/_access"
