@@ -2,8 +2,9 @@
 
 This component validates the registry for opt-in, whole-host access and
 provides shared-password sign-in, sign-out and private session verification.
-It includes opt-in nginx configuration examples, but does not apply them or
-enroll Cloudflare users. Astro and its publisher do not use it.
+It also includes separate opt-in cloudflared/nginx examples for native Cloudflare
+Access, without a Python login or enrollment service. No example is applied
+automatically. Astro and its publisher do not use this component.
 
 ## Local checks
 
@@ -12,8 +13,8 @@ environment with the dependencies in `requirements.txt`:
 
 ```sh
 cd access-gateway
-python3 -m access_gateway validate-registry registry.example.json
-uv run --no-project --with-requirements requirements.txt python -m unittest discover -s tests
+python3 -S -B -m access_gateway validate-registry registry.example.json
+python3 -B -m unittest discover -s tests -v
 ```
 
 For the nginx integration test, put an `auth_request`-enabled nginx on `PATH`
@@ -32,8 +33,14 @@ or protect a hostname; origin enforcement must be in place before activation.
 
 `upstream_ref` and the `*_ref` fields are lowercase identifiers, not URLs,
 paths, hashes, keys, or credentials. Each shared-password app needs its own
-session key reference. Each Cloudflare app needs its own Access application and
-enrollment policy; the validator checks for reuse but does not contact Cloudflare.
+session key reference. Each parked `cloudflare-invite` registry entry reserves
+its own Access application and enrollment policy; the validator checks for reuse
+but does not contact Cloudflare.
+
+The **disabled `cloudflare-invite` registry example is the parked invite-enrollment
+design**, not the native mode below. Leave it disabled. Native cloudflared/nginx
+does not read the registry or use its `api_token_ref`, application ID or policy ID.
+Its app AUD is configured separately in cloudflared. Do not mix the two designs.
 
 ## Shared-password nginx wiring
 
@@ -195,3 +202,161 @@ symlinks, and never overwrites a previous backup. No restart is required to back
 up state. Backups contain revocation and rate-limit state, not the registry or
 secret files; retain those separately in private storage. When restoring state,
 follow the signing-key rotation requirement above.
+
+## Native Cloudflare Access: synthetic gallery (Slice 4)
+
+**Configuration and offline tests only; no live rollout.** These examples describe
+one opt-in whole-host app, `gallery.example.test`, not a wildcard, path exception
+or public website change:
+
+```text
+Browser -> Cloudflare Access (named email Allow policy, one-time PIN, sessions)
+        -> cloudflared (native Access JWT validation: correct team + app AUD)
+        -> /run/gallery-ingress/nginx.sock (restricted Unix socket)
+        -> private nginx -> 127.0.0.1:8094 (synthetic private app)
+```
+
+The owner maintains named emails in the **Cloudflare dashboard**. This mode needs
+no Python gateway process or registry, local password, `/login` or `/join` service,
+SQLite database, policy-write API token, custom JWT verifier or second login.
+App routes with those names, if any, are ordinary protected backend routes; the
+native example adds no local login endpoints. Shared-password wiring above is
+unchanged and is not included in this standalone native instance.
+
+### Operator plan (only enact in a separately approved pilot)
+
+Keep the checked-in examples synthetic. In private pilot copies, replace
+`gallery.example.test` with the **same real pilot hostname everywhere**: the
+Cloudflare Access application's exact hostname, the Tunnel ingress `hostname`,
+nginx's `server_name`, both `$http_host`/`$host` checks, and the fixed upstream
+`Host` and `X-Forwarded-Host` headers. Update any pilot validation URLs to match.
+Do not publish while any of those values still disagree; the examples below
+continue to use `gallery.example.test` intentionally.
+
+1. **Before publishing any route**, create a self-hosted public Access application
+   for exactly `gallery.example.test`, covering **every path**, including assets,
+   APIs and WebSocket handshakes. Add an explicit **Allow** policy naming the
+   approved individual email addresses. Enable **one-time PIN** as a login method.
+   Do not add Everyone, broad email-domain rules or bypass policies. Review other
+   Access applications/policies for overlapping host/path exceptions.
+2. Set the **application session duration to seven days (`168h`)**. Review global
+   SSO, identity-provider and policy session settings/overrides rather than
+   assuming the application setting alone controls every session lifetime.
+3. Use a **locally managed** named tunnel. Copy
+   `cloudflared/gallery.example.yml` into private operator configuration and
+   replace its synthetic tunnel UUID, external credentials-file path, team name
+   and single app audience tag with pilot values. Configure **Protect with Access**
+   using per-rule `originRequest.access.required: true`, the correct `teamName`
+   and `audTag: [the_app_AUD]`. The AUD comes from that Access application, not a
+   policy ID, tunnel UUID or the parked registry entry. Never disable this check
+   just because the edge Access policy exists. There is one exact-host ingress
+   to `unix:/run/gallery-ingress/nginx.sock`, no path filter, and a final
+   `http_status:404` catch-all. Do not add another route to the socket/backend.
+4. Include `nginx/gallery-native-access.example.conf` **inside `http { ... }` in
+   a dedicated private nginx configuration/instance**, not the public-site or
+   shared-password instance. It has only the Unix listener and a fixed loopback
+   backend. Unknown or absent hosts are denied before upstream contact; the
+   accepted HTTP Host spelling is exactly lowercase `gallery.example.test`
+   (without a port or trailing dot). No gateway, `auth_request`, static root,
+   fallback location or public-site includes are used. Upstream failures remain
+   private errors, not a fallback to unguarded content.
+5. **Bypass shared caches** for the whole host at Cloudflare and any other proxy.
+   nginx disables its cache/store and internal `X-Accel-Redirect` handling. It
+   replaces upstream cache directives with one `Cache-Control: private, no-store`,
+   including errors and redirects. Do not make an anonymous asset exception.
+6. Keep the tunnel credentials file owner-only (`0600`), readable only by the
+   connector account, **outside Git, build output and app/public mounts**. The
+   example contains a path only, never credentials. Keep private operational
+   config and logs private; do not enable logging of cookies, tokens or identity
+   headers. No policy-write credential is used by this architecture.
+
+### The socket and backend are part of the security boundary
+
+cloudflared validates Access **before proxying**. nginx does not treat the presence
+of `Cf-Access-Jwt-Assertion`, an email header or any other header as proof of
+authorization. A process that can connect directly to the socket can bypass
+cloudflared; protecting only the edge or only inspecting a header is insufficient.
+
+Use dedicated nginx and cloudflared service accounts and a dedicated
+`gallery-ingress` group containing **only those two accounts** (trusted root/admin
+access remains privileged). For example, make `/run/gallery-ingress` owned by the
+dedicated nginx account and that group, mode **`0710`**: nginx can create the
+socket; cloudflared can traverse the directory but cannot replace its contents;
+other accounts cannot traverse it. Set/verify the socket owner/group and mode
+**`0660`** in controlled startup, and check them after recreation/reload. nginx
+may initially create a `0666` socket, so the restricted parent is mandatory;
+do not rely on umask alone. Do not share these accounts/groups or mount the socket
+directory into untrusted apps, DSM services or other containers.
+
+The backend must be unreachable by public/LAN clients, alternate DSM reverse
+proxies, published container ports or public static/content routes. The example's
+`127.0.0.1:8094` is illustrative: loopback alone does not isolate it from other
+local processes. Where local workloads are untrusted, use dedicated network
+isolation/firewalling so only this private nginx can reach the app. No alternative
+hostname, tunnel rule, DSM route or direct-origin listener may expose it without
+equivalent protection. This PR changes no NAS, DNS, live tunnel or running service.
+
+The request-header **allowlist** deliberately drops all cookies (including
+`CF_Authorization`), Authorization, Access JWTs, identity headers, client IP and
+incoming forwarding headers. Only fixed Host/HTTPS forwarding values are supplied;
+no end-user identity/IP is asserted from a Unix peer. Normal content, conditional
+asset requests and WebSocket negotiation headers are retained. All upstream
+`Set-Cookie` headers are dropped too. Apps needing their own cookies/custom API
+headers require a separate allowlist review; never forward Access credentials.
+
+### Offline validation
+
+Run from `access-gateway/`, with existing Python test dependencies and nginx
+installed (or set `NGINX_BIN` to an existing executable):
+
+```sh
+python3 -S -B -m access_gateway validate-registry registry.example.json
+python3 -B -m unittest discover -s tests -v
+# Native-only tests also work with Python's stdlib alone:
+python3 -S -B -m unittest discover -s tests -p 'test_*native.py' -v
+```
+
+The native tests check the actual JSON-compatible YAML configuration without a
+YAML dependency. They run real **`nginx -t`**, then an isolated nginx with only
+temporary Unix-socket and loopback fixtures, and clean up their processes/files.
+They do not start a Python gateway or use a registry, SQLite or secrets. They
+exercise host rejection without upstream contact, header/cookie stripping,
+cache headers on success/error, methods/paths/query/body, assets/APIs, WebSocket
+handshakes/frames, and unavailable upstreams.
+
+If cloudflared is already installed (or `CLOUDFLARED_BIN` names an existing
+executable), the suite also runs these **local config/matcher commands**, never
+`tunnel run`, API operations or DNS changes:
+
+```sh
+cloudflared tunnel --config cloudflared/gallery.example.yml ingress validate
+cloudflared tunnel --config cloudflared/gallery.example.yml ingress rule https://gallery.example.test/api/albums
+cloudflared tunnel --config cloudflared/gallery.example.yml ingress rule https://unknown.example.test/
+```
+
+Those URLs are synthetic rule-matcher input, not network requests. Missing
+cloudflared tooling is reported as an explicit skip; structural checks still run.
+**Direct-socket tests exercise nginx AFTER authentication.** Even a successful
+socket request without a JWT, or with a dummy header, does not establish JWT
+validation or rejection. No fake header-based token verifier is used.
+
+### Pilot-only checks and rollback
+
+A separately approved pilot must verify real allowed/unlisted email PIN flows,
+seven-day application sessions and SSO overrides, and connector rejection of
+**missing, invalid, expired and wrong-audience** tokens **before nginx/backend
+contact**. Test real static/API/WebSocket traffic, edge cache bypass, socket
+permissions under untrusted accounts, and direct-origin isolation across LAN/WAN,
+DSM, aliases, container ports and alternate routes. Verify policy removal and
+active-session revocation behavior, including propagation and existing WebSocket
+connections; offline tests make no session-revocation guarantee.
+
+Roll back only to a **known protected** tunnel/nginx configuration or unpublish
+the app. Never disable Protect with Access, expose the backend/socket, or fall
+back to an unguarded DSM/public route as a recovery measure.
+
+Official references (provided for operator review; not fetched by these tests):
+
+- [cloudflared origin Access parameters / Protect with Access](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access)
+- [Tunnel routing protocols, including Unix sockets and WebSockets](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/protocols/)
+- [Self-hosted public Access applications](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)

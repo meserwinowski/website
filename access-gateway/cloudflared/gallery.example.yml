@@ -1,0 +1,18 @@
+{
+  "tunnel": "00000000-0000-4000-8000-000000000004",
+  "credentials-file": "/etc/cloudflared/private/gallery-tunnel-credentials.json",
+  "ingress": [
+    {
+      "hostname": "gallery.example.test",
+      "service": "unix:/run/gallery-ingress/nginx.sock",
+      "originRequest": {
+        "access": {
+          "required": true,
+          "teamName": "synthetic-website-team",
+          "audTag": ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+        }
+      }
+    },
+    {"service": "http_status:404"}
+  ]
+}
