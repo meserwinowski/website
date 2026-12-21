@@ -15,7 +15,7 @@ class StateError(ValueError):
     pass
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 3
 LOGIN_WINDOW = 60
 LOGIN_LIMIT = 5
 JOIN_WINDOW = 60
@@ -111,7 +111,7 @@ def initialize_state(path: Path) -> None:
                 ) STRICT
                 """
             )
-        elif version not in {1, 2, 3, SCHEMA_VERSION}:
+        elif version not in {1, 2, SCHEMA_VERSION}:
             raise StateError("unrecognized state schema; refusing to reinitialize")
         db.execute("SELECT app_id, session_version FROM app_sessions LIMIT 0")
         if version < 2:
@@ -166,10 +166,6 @@ def initialize_state(path: Path) -> None:
                 """
             )
             db.execute("CREATE INDEX join_attempts_window ON join_attempts (window)")
-        db.execute("SELECT invite_id, app_id, code_hash, expires_at, created_at, revoked_at FROM invites LIMIT 0")
-        db.execute("SELECT app_id, email, status, invite_id, created_at, updated_at FROM enrollments LIMIT 0")
-        db.execute("SELECT scope_key, client_ip, window, attempts FROM join_attempts LIMIT 0")
-        if version < 4:
             db.execute(
                 """
                 CREATE TABLE policy_sync_intents (
@@ -182,10 +178,13 @@ def initialize_state(path: Path) -> None:
                 ) STRICT
                 """
             )
+        db.execute("SELECT invite_id, app_id, code_hash, expires_at, created_at, revoked_at FROM invites LIMIT 0")
+        db.execute("SELECT app_id, email, status, invite_id, created_at, updated_at FROM enrollments LIMIT 0")
+        db.execute("SELECT scope_key, client_ip, window, attempts FROM join_attempts LIMIT 0")
         db.execute(
             "SELECT app_id, sync_id, target_key, expected_policy, desired_policy, created_at FROM policy_sync_intents LIMIT 0"
         )
-        db.execute("PRAGMA user_version = 4")
+        db.execute("PRAGMA user_version = 3")
 
 
 def session_version(path: Path, app_id: str) -> int:

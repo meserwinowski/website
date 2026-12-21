@@ -145,22 +145,24 @@ class StateTests(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'invites'").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'login_attempts'").fetchone())
 
-    def test_v3_migration_preserves_all_existing_state_and_adds_strict_journal(self):
+    def test_reinitialization_preserves_all_state_including_write_intent(self):
         initialize_state(self.path)
         create_invite(self.path, "game", expires_at=200, now=100)
         record_enrollment_pending(self.path, "game", "member@example.test", "i", now=100)
         take_join_attempt(self.path, "game", "192.0.2.1", 120)
+        prepare_policy_sync(
+            self.path, "game", "provider-target", {"include": []},
+            {"include": [{"email": {"email": "member@example.test"}}]}, now=120,
+        )
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO app_sessions VALUES ('game', 7)")
             db.execute("INSERT INTO login_attempts VALUES ('game', '192.0.2.1', 42, 3)")
-            db.execute("DROP TABLE policy_sync_intents")
-            db.execute("PRAGMA user_version = 3")
-            tables = ("app_sessions", "login_attempts", "invites", "enrollments", "join_attempts")
+            tables = ("app_sessions", "login_attempts", "invites", "enrollments", "join_attempts", "policy_sync_intents")
             original = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
         initialize_state(self.path)
         initialize_state(self.path)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
             for table, rows in original.items():
                 self.assertEqual(db.execute(f"SELECT * FROM {table}").fetchall(), rows)
             self.assertEqual(db.execute("SELECT strict FROM pragma_table_list WHERE name = 'policy_sync_intents'").fetchone(), (1,))

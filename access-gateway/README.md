@@ -177,10 +177,9 @@ python3 -m access_gateway revoke-sessions \
 
 Run `python3 -m access_gateway init-state /path/to/private/state.sqlite3` only
 with an existing owner-only directory (mode `0700`). This explicitly
-initializes or migrates schema v4 for shared-session revocation, invitations,
-enrollments, rate limits and durable policy write intent. **Stop v3 workers,
-run this migration, then start upgraded workers.** Re-running it preserves existing
-state. It refuses to open databases with an unknown schema or unsafe file
+initializes or migrates schema v3 for shared-session revocation, invitations,
+enrollments, rate limits and durable policy write intent. Re-running it preserves
+existing state. It refuses to open databases with an unknown schema or unsafe file
 permissions. The gateway does not recreate missing state at runtime. If it is lost or restored from
 an older snapshot, rotate the shared-session signing keys before resuming
 traffic so previously revoked sessions cannot become valid again.
@@ -310,9 +309,8 @@ members and retiring intent are one SQLite transaction. New pending members and
 intervening blocks are retained, and stale grants are never blindly replayed.
 
 Any other remote state, changed target or unjournaled mismatch still fails closed
-as drift, even if a manually added email happens to be pending locally. Pre-v4
-interrupted writes had no journal and still require private investigation;
-never bypass drift checks or reset the database to clear an error.
+as drift, even if a manually added email happens to be pending locally. Never
+bypass drift checks or reset the database to clear an error.
 Restoring an older backup also requires reviewing Cloudflare policy drift.
 
 `ACCESS_CLOUDFLARE_API_BASE` optionally overrides the default
