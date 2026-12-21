@@ -225,6 +225,14 @@ unchanged and is not included in this standalone native instance.
 
 ### Operator plan (only enact in a separately approved pilot)
 
+Keep the checked-in examples synthetic. In private pilot copies, replace
+`gallery.example.test` with the **same real pilot hostname everywhere**: the
+Cloudflare Access application's exact hostname, the Tunnel ingress `hostname`,
+nginx's `server_name`, both `$http_host`/`$host` checks, and the fixed upstream
+`Host` and `X-Forwarded-Host` headers. Update any pilot validation URLs to match.
+Do not publish while any of those values still disagree; the examples below
+continue to use `gallery.example.test` intentionally.
+
 1. **Before publishing any route**, create a self-hosted public Access application
    for exactly `gallery.example.test`, covering **every path**, including assets,
    APIs and WebSocket handshakes. Add an explicit **Allow** policy naming the

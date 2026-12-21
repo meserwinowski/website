@@ -138,8 +138,9 @@ class NativeNginxTests(unittest.TestCase):
         if not nginx:
             self.skipTest("nginx unavailable: real native-origin integration checks require NGINX_BIN")
         self.nginx = str(Path(nginx).resolve())
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="native-nginx-", dir="/tmp/opencode")))
-        self.socket_path = self.directory / "nginx.sock"
+        # Leave room for macOS's longer default temp path and 104-byte sun_path.
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ng-")))
+        self.socket_path = self.directory / "s"
         self.fixture = ThreadingHTTPServer(("127.0.0.1", 0), NativeFixtureApp)
         self.fixture.requests = []
         self.backend_stopped = False

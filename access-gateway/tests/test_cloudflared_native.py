@@ -90,7 +90,7 @@ class NativeTunnelCLITests(unittest.TestCase):
         if not executable:
             self.skipTest("cloudflared unavailable: ingress validate/rule not run; no live tunnel is started")
         self.executable = str(Path(executable).resolve())
-        self.home = self.enterContext(tempfile.TemporaryDirectory(prefix="native-cloudflared-", dir="/tmp/opencode"))
+        self.home = self.enterContext(tempfile.TemporaryDirectory(prefix="native-cloudflared-"))
 
     def cli(self, *args):
         # Do not inherit credentials, a user's tunnel config or provider env vars.
