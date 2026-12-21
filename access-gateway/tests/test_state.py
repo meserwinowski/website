@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from access_gateway.state import (
     SCHEMA_VERSION, StateError, backup_state, block_member, create_invite, initialize_state,
-    mark_policy_synced, policy_email_sets, record_enrollment_pending, revoke_invite,
-    revoke_sessions, session_version, take_join_attempt, verify_invite,
+    mark_policy_synced, policy_email_sets, policy_sync_intent, prepare_policy_sync, record_enrollment_pending,
+    revoke_invite, revoke_sessions, session_version, take_join_attempt, verify_invite,
 )
 
 
@@ -121,11 +121,11 @@ class StateTests(unittest.TestCase):
         initialize_state(self.path)
         initialize_state(self.path)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             self.assertEqual(db.execute("SELECT * FROM app_sessions").fetchall(), [("game", 7)])
             self.assertEqual(db.execute("SELECT * FROM login_attempts").fetchall(), [("game", "192.0.2.1", 42, 3)])
             strict = {row[1]: row[5] for row in db.execute("PRAGMA table_list")}
-            for table in ("invites", "enrollments", "join_attempts"):
+            for table in ("invites", "enrollments", "join_attempts", "policy_sync_intents"):
                 self.assertEqual(strict[table], 1)
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("INSERT INTO enrollments VALUES ('game', 'x@example.test', 'invalid', NULL, 1, 1)")
@@ -144,6 +144,47 @@ class StateTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT * FROM app_sessions").fetchall(), [("game", 7)])
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'invites'").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'login_attempts'").fetchone())
+
+    def test_v3_migration_preserves_all_existing_state_and_adds_strict_journal(self):
+        initialize_state(self.path)
+        create_invite(self.path, "game", expires_at=200, now=100)
+        record_enrollment_pending(self.path, "game", "member@example.test", "i", now=100)
+        take_join_attempt(self.path, "game", "192.0.2.1", 120)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO app_sessions VALUES ('game', 7)")
+            db.execute("INSERT INTO login_attempts VALUES ('game', '192.0.2.1', 42, 3)")
+            db.execute("DROP TABLE policy_sync_intents")
+            db.execute("PRAGMA user_version = 3")
+            tables = ("app_sessions", "login_attempts", "invites", "enrollments", "join_attempts")
+            original = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
+        initialize_state(self.path)
+        initialize_state(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
+            for table, rows in original.items():
+                self.assertEqual(db.execute(f"SELECT * FROM {table}").fetchall(), rows)
+            self.assertEqual(db.execute("SELECT strict FROM pragma_table_list WHERE name = 'policy_sync_intents'").fetchone(), (1,))
+
+    def test_intent_acknowledgement_is_atomic_identity_checked_and_backed_up(self):
+        initialize_state(self.path)
+        record_enrollment_pending(self.path, "game", "a@example.test", "i", now=1)
+        desired = {"include": [{"email": {"email": "a@example.test"}}]}
+        sync_id = prepare_policy_sync(self.path, "game", "provider-target", {"include": []}, desired, now=2)
+        self.assertEqual(policy_sync_intent(self.path, "game"), {
+            "sync_id": sync_id, "target_key": "provider-target", "expected_policy": {"include": []}, "desired_policy": desired,
+        })
+        with self.assertRaises(sqlite3.IntegrityError):
+            prepare_policy_sync(self.path, "game", "other", {}, {}, now=3)
+        with self.assertRaises(StateError):
+            mark_policy_synced(self.path, "game", {"a@example.test"}, now=3, sync_id="wrong")
+        self.assertEqual(policy_email_sets(self.path, "game"), (set(), {"a@example.test"}))
+        output = self.path.with_name("backup.sqlite3")
+        backup_state(self.path, output)
+        self.assertEqual(policy_sync_intent(output, "game"), policy_sync_intent(self.path, "game"))
+        mark_policy_synced(self.path, "game", {"a@example.test"}, now=4, sync_id=sync_id)
+        self.assertIsNone(policy_sync_intent(self.path, "game"))
+        self.assertIsNotNone(policy_sync_intent(output, "game"))
+        self.assertEqual(policy_email_sets(self.path, "game"), ({"a@example.test"}, {"a@example.test"}))
 
     def test_invites_are_hashed_reusable_scoped_expiring_and_revocable(self):
         initialize_state(self.path)

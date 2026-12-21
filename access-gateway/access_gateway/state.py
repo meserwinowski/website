@@ -1,6 +1,7 @@
 import fcntl
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -14,7 +15,7 @@ class StateError(ValueError):
     pass
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LOGIN_WINDOW = 60
 LOGIN_LIMIT = 5
 JOIN_WINDOW = 60
@@ -110,7 +111,7 @@ def initialize_state(path: Path) -> None:
                 ) STRICT
                 """
             )
-        elif version not in {1, 2, SCHEMA_VERSION}:
+        elif version not in {1, 2, 3, SCHEMA_VERSION}:
             raise StateError("unrecognized state schema; refusing to reinitialize")
         db.execute("SELECT app_id, session_version FROM app_sessions LIMIT 0")
         if version < 2:
@@ -168,7 +169,23 @@ def initialize_state(path: Path) -> None:
         db.execute("SELECT invite_id, app_id, code_hash, expires_at, created_at, revoked_at FROM invites LIMIT 0")
         db.execute("SELECT app_id, email, status, invite_id, created_at, updated_at FROM enrollments LIMIT 0")
         db.execute("SELECT scope_key, client_ip, window, attempts FROM join_attempts LIMIT 0")
-        db.execute("PRAGMA user_version = 3")
+        if version < 4:
+            db.execute(
+                """
+                CREATE TABLE policy_sync_intents (
+                    app_id TEXT PRIMARY KEY NOT NULL,
+                    sync_id TEXT NOT NULL UNIQUE,
+                    target_key TEXT NOT NULL,
+                    expected_policy TEXT NOT NULL,
+                    desired_policy TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                ) STRICT
+                """
+            )
+        db.execute(
+            "SELECT app_id, sync_id, target_key, expected_policy, desired_policy, created_at FROM policy_sync_intents LIMIT 0"
+        )
+        db.execute("PRAGMA user_version = 4")
 
 
 def session_version(path: Path, app_id: str) -> int:
@@ -282,15 +299,26 @@ def record_enrollment_pending(path: Path, app_id: str, email: str, invite_id: st
 def block_member(path: Path, app_id: str, email: str, *, now: int) -> None:
     # Do not mistake an in-flight pending -> applied PUT for a member who was never applied.
     with policy_lock(path, app_id), _open_state(path, writable=True) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        email = email.lower()
+        intent = _policy_sync_intent(db, app_id)
+        # A previous PUT may have succeeded without a local acknowledgement. Treat
+        # its intended members as possibly applied until recovery proves otherwise.
+        uncertain = False
+        if intent:
+            rules = intent["desired_policy"].get("include")
+            if not isinstance(rules, list):
+                raise StateError("invalid policy sync intent")
+            uncertain = {"email": {"email": email}} in rules
         db.execute(
             """
             INSERT INTO enrollments (app_id, email, status, created_at, updated_at)
-            VALUES (?, ?, 'revoked', ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (app_id, email) DO UPDATE SET
-                status = CASE WHEN status IN ('applied', 'revoked_pending') THEN 'revoked_pending' ELSE 'revoked' END,
+                status = CASE WHEN status IN ('applied', 'revoked_pending') OR ? THEN 'revoked_pending' ELSE 'revoked' END,
                 updated_at = excluded.updated_at
             """,
-            (app_id, email.lower(), now, now),
+            (app_id, email, "revoked_pending" if uncertain else "revoked", now, now, uncertain),
         )
 
 
@@ -302,10 +330,51 @@ def policy_email_sets(path: Path, app_id: str) -> tuple[set[str], set[str]]:
     return expected, desired
 
 
-def mark_policy_synced(path: Path, app_id: str, synced_emails, *, now: int) -> None:
+def _policy_sync_intent(db, app_id: str):
+    row = db.execute(
+        "SELECT sync_id, target_key, expected_policy, desired_policy FROM policy_sync_intents WHERE app_id = ?",
+        (app_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        expected, desired = json.loads(row[2]), json.loads(row[3])
+        if not isinstance(expected, dict) or not isinstance(desired, dict):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise StateError("invalid policy sync intent") from None
+    return dict(sync_id=row[0], target_key=row[1], expected_policy=expected, desired_policy=desired)
+
+
+def policy_sync_intent(path: Path, app_id: str):
+    with _open_state(path) as db:
+        return _policy_sync_intent(db, app_id)
+
+
+def prepare_policy_sync(path: Path, app_id: str, target_key: str, expected_policy, desired_policy, *, now: int) -> str:
+    """Commit write intent BEFORE contacting the remote writer; never replace unresolved intent."""
+    sync_id = secrets.token_urlsafe(24)
+    with _open_state(path, writable=True) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """
+            INSERT INTO policy_sync_intents
+                (app_id, sync_id, target_key, expected_policy, desired_policy, created_at) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (app_id, sync_id, target_key, json.dumps(expected_policy, sort_keys=True),
+             json.dumps(desired_policy, sort_keys=True), now),
+        )
+    return sync_id
+
+
+def mark_policy_synced(path: Path, app_id: str, synced_emails, *, now: int, sync_id: str | None = None) -> None:
     synced = set(synced_emails)
     with _open_state(path, writable=True) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if sync_id is not None and not db.execute(
+            "SELECT 1 FROM policy_sync_intents WHERE app_id = ? AND sync_id = ?", (app_id, sync_id),
+        ).fetchone():
+            raise StateError("policy sync intent changed")
         rows = db.execute(
             "SELECT email, status FROM enrollments WHERE app_id = ? AND status IN ('pending', 'revoked_pending')",
             (app_id,),
@@ -321,6 +390,8 @@ def mark_policy_synced(path: Path, app_id: str, synced_emails, *, now: int) -> N
                 "UPDATE enrollments SET status = ?, updated_at = ? WHERE app_id = ? AND email = ?",
                 (new_status, now, app_id, email),
             )
+        if sync_id is not None:
+            db.execute("DELETE FROM policy_sync_intents WHERE app_id = ? AND sync_id = ?", (app_id, sync_id))
 
 
 def take_join_attempt(path: Path, app_id: str, client_ip: str, now: int) -> bool:

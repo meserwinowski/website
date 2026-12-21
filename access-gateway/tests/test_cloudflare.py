@@ -8,8 +8,10 @@ from contextlib import closing
 from copy import deepcopy
 from unittest.mock import patch
 
-from access_gateway.cloudflare import CloudflareError, PolicyDriftError, _read_token, sync_policy, validate_api_base_url
-from access_gateway.state import StateError, block_member, policy_email_sets, policy_lock
+from access_gateway.cloudflare import (
+    EMPTY_POLICY_EMAIL, CloudflareError, PolicyDriftError, _read_token, sync_policy, validate_api_base_url,
+)
+from access_gateway.state import StateError, block_member, policy_email_sets, policy_lock, policy_sync_intent
 
 from _fake_cloudflare import APP_PATH, DRIFT_CASES, NOW, POLICY_PATH, TOKEN, CloudflareFixture
 
@@ -21,7 +23,7 @@ class CloudflareTests(CloudflareFixture):
         original = deepcopy(self.fake.policy)
         self.sync()
         self.assertEqual([(method, path) for method, path, _ in self.fake.requests], [
-            ("GET", APP_PATH), ("GET", POLICY_PATH), ("PUT", POLICY_PATH),
+            ("GET", APP_PATH), ("GET", POLICY_PATH), ("PUT", POLICY_PATH), ("GET", APP_PATH), ("GET", POLICY_PATH),
         ])
         payload = deepcopy(self.fake.puts[0])
         self.assertEqual(payload.pop("include"), [
@@ -31,7 +33,7 @@ class CloudflareTests(CloudflareFixture):
             "name", "decision", "session_duration", "approval_required", "isolation_required",
             "purpose_justification_required", "purpose_justification_prompt", "mfa_config", "exclude", "require",
         }
-        self.assertEqual(payload, {key: original[key] for key in safe})
+        self.assertEqual(payload, {**{key: original[key] for key in safe}, "exclude": []})
         emails = {"amy@example.test", "zed@example.test"}
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (emails, emails))
         self.sync()
@@ -50,7 +52,7 @@ class CloudflareTests(CloudflareFixture):
                 self.assertEqual(self.fake.puts, [])
                 self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
 
-    def test_attachment_check_fails_closed_but_accepts_ga_id_lists_or_absent_field(self):
+    def test_attachment_check_requires_explicit_evidence_but_accepts_ga_id_lists(self):
         self.pending()
         for policies in ([], [{"id": "unrelated-policy"}], None, "example-gallery-policy"):
             with self.subTest(policies=policies):
@@ -62,8 +64,9 @@ class CloudflareTests(CloudflareFixture):
         self.sync()
         self.pending("second@example.test")
         del self.fake.application["policies"]
-        self.sync()
-        self.assertEqual(len(self.fake.puts), 2)
+        with self.assertRaises(PolicyDriftError):
+            self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
 
     def test_read_only_server_fields_are_not_written_and_remote_emails_are_normalized(self):
         self.pending()
@@ -85,7 +88,8 @@ class CloudflareTests(CloudflareFixture):
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), ({"member@example.test"}, set()))
         self.fake.fail_methods.clear()
         self.sync()
-        self.assertEqual(self.fake.emails, set())
+        self.assertEqual(self.fake.emails, {EMPTY_POLICY_EMAIL})
+        self.assertEqual(self.fake.policy["exclude"], self.fake.policy["include"])
         with closing(sqlite3.connect(self.state_path)) as db:
             self.assertEqual(db.execute("SELECT status FROM enrollments").fetchall(), [("revoked",)])
         self.assertEqual(self.pending(), "blocked")
@@ -184,7 +188,7 @@ class CloudflareTests(CloudflareFixture):
             if not release.wait(5):
                 raise RuntimeError("test did not release first snapshot")
 
-        self.fake.get_policy_hook = hold_first_snapshot
+        self.fake.after_put_hook = hold_first_snapshot
         with ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(self.sync)
             try:
@@ -274,7 +278,7 @@ class CloudflareTests(CloudflareFixture):
             blocking.result(timeout=5)
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), ({"member@example.test"}, set()))
         self.sync()
-        self.assertEqual(self.fake.emails, set())
+        self.assertEqual(self.fake.emails, {EMPTY_POLICY_EMAIL})
         self.assertEqual(self.pending(), "blocked")
 
     def test_client_state_and_nonpassword_cli_subcommands_work_without_site_packages(self):
@@ -295,3 +299,252 @@ class CloudflareTests(CloudflareFixture):
                     [sys.executable, "-S", "-m", "access_gateway", *command], capture_output=True, text=True, timeout=5,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_empty_policy_is_explicitly_deny_all_and_last_member_can_be_removed(self):
+        sentinel = [{"email": {"email": EMPTY_POLICY_EMAIL}}]
+        self.assertEqual(self.fake.policy["include"], sentinel)
+        self.assertEqual(self.fake.policy["exclude"], sentinel)
+        self.sync()
+        self.assertEqual(self.fake.puts, [])
+        self.pending()
+        self.sync()
+        self.assertEqual(self.fake.policy["exclude"], [])
+        block_member(self.state_path, self.app.app_id, "member@example.test", now=NOW)
+        self.sync()
+        self.assertEqual(self.fake.policy["include"], sentinel)
+        self.assertEqual(self.fake.policy["exclude"], sentinel)
+        self.assertTrue(all(payload["include"] for payload in self.fake.puts))
+        self.pending("new@example.test")
+        self.sync()
+        self.assertEqual(self.fake.emails, {"new@example.test"})
+        self.assertEqual(self.fake.policy["exclude"], [])
+
+    def test_unchanged_put_response_does_not_acknowledge_enrollment(self):
+        self.pending()
+        self.fake.ignore_put = True
+        with self.assertRaises(CloudflareError):
+            self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.fake.ignore_put = False
+        self.sync()
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.assertEqual(self.fake.emails, {"member@example.test"})
+
+    def test_successful_put_reply_without_matching_get_readback_does_not_acknowledge(self):
+        self.pending()
+        self.fake.ignore_put = True
+        self.fake.put_reply_override = {
+            **deepcopy(self.fake.policy), "include": [{"email": {"email": "member@example.test"}}], "exclude": [],
+        }
+        with self.assertRaises(CloudflareError):
+            self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_put_may_omit_derived_count_but_get_readback_must_verify_it(self):
+        self.pending()
+        reply = {**deepcopy(self.fake.policy), "include": [{"email": {"email": "member@example.test"}}], "exclude": []}
+        del reply["app_count"]
+        self.fake.put_reply_override = reply
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), ({"member@example.test"}, {"member@example.test"}))
+
+    def test_attachment_must_still_be_present_after_put(self):
+        self.pending()
+        self.fake.after_put_hook = lambda: self.fake.application.update(policies=[])
+        with self.assertRaises(PolicyDriftError):
+            self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.fake.application["policies"] = [self.app.auth.policy_id]
+        self.fake.after_put_hook = None
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_invalid_put_policy_is_never_acknowledged(self):
+        self.pending()
+        self.fake.put_reply_override = {
+            **deepcopy(self.fake.policy), "id": "wrong-policy", "include": [{"email": {"email": "member@example.test"}}],
+            "exclude": [],
+        }
+        with self.assertRaises(PolicyDriftError):
+            self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_lost_put_response_recovers_from_durable_intent_without_extra_write(self):
+        self.pending()
+        self.fake.drop_put_response = True
+        with self.assertRaises(CloudflareError):
+            self.sync()
+        self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.fake.drop_put_response = False
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), ({"member@example.test"}, {"member@example.test"}))
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_failure_after_intent_before_put_rebases_on_current_pending_members(self):
+        self.pending("first@example.test")
+        from access_gateway.cloudflare import _request
+
+        def interrupted(url, token, *, timeout, payload=None):
+            if payload is not None:
+                raise CloudflareError("interrupted before PUT")
+            return _request(url, token, timeout=timeout)
+
+        with patch("access_gateway.cloudflare._request", side_effect=interrupted):
+            with self.assertRaises(CloudflareError):
+                self.sync()
+        self.assertEqual(self.fake.puts, [])
+        self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.pending("second@example.test")
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)
+        self.assertEqual(self.fake.emails, {"first@example.test", "second@example.test"})
+
+    def test_real_sqlite_acknowledgement_failure_recovers_atomically(self):
+        self.pending("a@example.test")
+        self.pending("b@example.test")
+        with closing(sqlite3.connect(self.state_path)) as db, db:
+            db.execute("""
+                CREATE TRIGGER reject_ack BEFORE UPDATE ON enrollments
+                WHEN NEW.email = 'b@example.test' AND NEW.status = 'applied'
+                BEGIN SELECT RAISE(ABORT, 'synthetic disk failure'); END
+            """)
+        with self.assertRaises(sqlite3.Error):
+            self.sync()
+        with closing(sqlite3.connect(self.state_path)) as db, db:
+            self.assertEqual(db.execute("SELECT DISTINCT status FROM enrollments").fetchall(), [("pending",)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM policy_sync_intents").fetchone(), (1,))
+            db.execute("DROP TRIGGER reject_ack")
+        self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (self.fake.emails, self.fake.emails))
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_last_member_removal_recovers_after_sqlite_acknowledgement_failure(self):
+        self.pending()
+        self.sync()
+        block_member(self.state_path, self.app.app_id, "member@example.test", now=NOW)
+        with patch("access_gateway.cloudflare.mark_policy_synced", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.Error):
+                self.sync()
+        self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), set()))
+        self.assertEqual(len(self.fake.puts), 2)
+        self.assertEqual(self.pending(), "blocked")
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_blocking_an_uncertain_applied_member_is_recovered_then_removed(self):
+        self.pending()
+        with patch("access_gateway.cloudflare.mark_policy_synced", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.Error):
+                self.sync()
+        block_member(self.state_path, self.app.app_id, "member@example.test", now=NOW)
+        self.assertEqual(self.pending(), "blocked")
+        self.sync()
+        self.assertEqual(self.fake.emails, {EMPTY_POLICY_EMAIL})
+        self.assertEqual(len(self.fake.puts), 2)
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), set()))
+
+    def test_blocking_before_an_uncertain_put_is_not_replayed_as_a_stale_grant(self):
+        self.pending()
+        self.fake.fail_methods = {"PUT"}
+        with self.assertRaises(CloudflareError):
+            self.sync()
+        block_member(self.state_path, self.app.app_id, "member@example.test", now=NOW)
+        self.fake.fail_methods.clear()
+        self.sync()
+        self.assertEqual(len(self.fake.puts), 1)  # Only the failed write; no grant was replayed.
+        self.assertEqual(self.fake.emails, {EMPTY_POLICY_EMAIL})
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), set()))
+        self.assertEqual(self.pending(), "blocked")
+
+    def test_pending_emails_without_write_intent_do_not_authorize_manual_edits(self):
+        self.pending()
+        self.fake.policy.update(include=[{"email": {"email": "member@example.test"}}], exclude=[])
+        with self.assertRaises(PolicyDriftError):
+            self.sync()
+        self.assertEqual(self.fake.puts, [])
+
+    def test_partial_or_metadata_drift_during_interruption_is_not_mistaken_for_success(self):
+        self.pending("a@example.test")
+        self.pending("b@example.test")
+        with patch("access_gateway.cloudflare.mark_policy_synced", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.Error):
+                self.sync()
+        intended = deepcopy(self.fake.policy)
+        for changes in ({"include": [{"email": {"email": "a@example.test"}}]}, {"name": "manual change"}):
+            with self.subTest(changes=changes):
+                self.fake.policy = {**intended, **changes}
+                with self.assertRaises(PolicyDriftError):
+                    self.sync()
+                self.assertEqual(len(self.fake.puts), 1)
+                self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.fake.policy = intended
+        self.sync()
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+
+    def test_interrupted_sync_is_bound_to_the_exact_provider_target(self):
+        self.pending()
+        self.fake.fail_methods = {"PUT"}
+        with self.assertRaises(CloudflareError):
+            self.sync()
+        requests = deepcopy(self.fake.requests)
+        with self.assertRaises(PolicyDriftError):
+            sync_policy(self.app, self.secrets_dir, self.state_path,
+                        api_base_url=self.fake.base_url.replace("127.0.0.1", "localhost"))
+        self.assertEqual(self.fake.requests, requests)
+
+    def test_journal_must_commit_before_any_put(self):
+        self.pending()
+        with patch("access_gateway.cloudflare.prepare_policy_sync", side_effect=sqlite3.OperationalError("unavailable")):
+            with self.assertRaises(sqlite3.Error):
+                self.sync()
+        self.assertEqual(self.fake.puts, [])
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.assertEqual(self.fake.emails, {EMPTY_POLICY_EMAIL})
+
+    def test_failure_retiring_journal_rolls_back_member_acknowledgement_too(self):
+        self.pending()
+        with closing(sqlite3.connect(self.state_path)) as db, db:
+            db.execute("""
+                CREATE TRIGGER reject_cleanup BEFORE DELETE ON policy_sync_intents
+                BEGIN SELECT RAISE(ABORT, 'synthetic cleanup failure'); END
+            """)
+        with self.assertRaises(sqlite3.Error):
+            self.sync()
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.assertIsNotNone(policy_sync_intent(self.state_path, self.app.app_id))
+        with closing(sqlite3.connect(self.state_path)) as db, db:
+            db.execute("DROP TRIGGER reject_cleanup")
+        self.sync()
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_concurrent_retries_recover_once_and_keep_all_new_members(self):
+        self.pending("first@example.test")
+        with patch("access_gateway.cloudflare.mark_policy_synced", side_effect=sqlite3.OperationalError("unavailable")):
+            with self.assertRaises(sqlite3.Error):
+                self.sync()
+        self.pending("second@example.test")
+        self.pending("third@example.test")
+        start = threading.Barrier(2)
+
+        def retry():
+            start.wait(timeout=5)
+            self.sync()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [workers.submit(retry) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=5)
+        self.assertEqual(self.fake.emails, {"first@example.test", "second@example.test", "third@example.test"})
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (self.fake.emails, self.fake.emails))
+        self.assertEqual(len(self.fake.puts), 2)
+        self.assertIsNone(policy_sync_intent(self.state_path, self.app.app_id))

@@ -1,6 +1,7 @@
 """Loopback GA reusable-policy API shared by the client and WSGI tests."""
 
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -9,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from access_gateway.cloudflare import sync_policy
+from access_gateway.cloudflare import EMPTY_POLICY_EMAIL, sync_policy
 from access_gateway.registry import load_registry
 from access_gateway.state import create_invite, initialize_state, record_enrollment_pending
 
@@ -34,7 +35,13 @@ DRIFT_CASES = {
     "malformed count": {"app_count": True},
     "malformed include": {"include": None},
     "malformed email": {"include": [{"email": {"email": "bad\n@example.test"}}]},
+    "unexcluded sentinel": {"include": [{"email": {"email": EMPTY_POLICY_EMAIL}}], "exclude": []},
+    "unattached count": {"app_count": 0},
+    "wrong policy id": {"id": "another-policy"},
 }
+for _changes in DRIFT_CASES.values():
+    if "include" in _changes:
+        _changes.setdefault("exclude", [])
 
 
 class FakeCloudflare:
@@ -42,7 +49,9 @@ class FakeCloudflare:
         self.application = {"id": "example-gallery-application", "policies": [{"id": "example-gallery-policy"}]}
         self.policy = {
             "id": "example-gallery-policy", "name": "Managed enrollment", "decision": "allow", "app_count": 1,
-            "include": [], "exclude": [], "require": [], "session_duration": "168h", "approval_required": False,
+            "include": [{"email": {"email": EMPTY_POLICY_EMAIL}}],
+            "exclude": [{"email": {"email": EMPTY_POLICY_EMAIL}}],
+            "require": [], "session_duration": "168h", "approval_required": False,
             "isolation_required": False, "purpose_justification_required": False,
             "purpose_justification_prompt": "Private app", "mfa_config": {"enable": False},
             "created_at": "server-owned", "updated_at": "server-owned",
@@ -52,6 +61,10 @@ class FakeCloudflare:
         self.get_policy_hook = None
         self.reply_override = None
         self.redirect_to = None
+        self.ignore_put = False
+        self.put_reply_override = None
+        self.drop_put_response = False
+        self.after_put_hook = None
         self.guard = threading.Lock()
         fake = self
 
@@ -78,9 +91,14 @@ class FakeCloudflare:
                     elif self.path == APP_PATH and self.command == "GET":
                         status, result = 200, deepcopy(fake.application)
                     elif self.path == POLICY_PATH:
-                        if self.command == "PUT":
-                            fake.policy.update(deepcopy(payload))
-                        status, result = 200, deepcopy(fake.policy)
+                        if self.command == "PUT" and not payload.get("include"):
+                            status, result = 400, {"error": "at least one Include rule is required"}
+                        elif self.command == "PUT":
+                            if not fake.ignore_put:
+                                fake.policy.update(deepcopy(payload))
+                            status, result = 200, deepcopy(fake.policy)
+                        else:
+                            status, result = 200, deepcopy(fake.policy)
                     else:
                         status, result = 404, {}
                 if fake.redirect_to is not None:
@@ -91,6 +109,16 @@ class FakeCloudflare:
                     return
                 if self.path == POLICY_PATH and self.command == "GET" and fake.get_policy_hook:
                     fake.get_policy_hook()
+                if self.command == "PUT" and status == 200:
+                    if fake.after_put_hook:
+                        fake.after_put_hook()
+                    if fake.put_reply_override is not None:
+                        result = deepcopy(fake.put_reply_override)
+                    if fake.drop_put_response:
+                        self.close_connection = True
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.connection.close()
+                        return
                 body = {"success": status == 200, "result": result}
                 if fake.reply_override is not None:
                     body = fake.reply_override

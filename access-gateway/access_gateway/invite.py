@@ -7,9 +7,11 @@ from secrets import token_urlsafe
 from time import time
 from typing import Iterable
 
-from flask import Flask, abort, g, make_response, redirect, render_template, request
+from flask import Flask, abort, g, make_response, render_template, request
 
-from .cloudflare import API_BASE_URL, CloudflareError, normalize_email, sync_policy, validate_api_base_url
+from .cloudflare import (
+    API_BASE_URL, EMPTY_POLICY_EMAIL, CloudflareError, normalize_email, sync_policy, validate_api_base_url,
+)
 from .password import _CSRF_TOKEN, _ip
 from .registry import CloudflareInvite, _hostname, load_registry
 from .state import StateError, record_enrollment_pending, take_join_attempt, verify_invite
@@ -90,7 +92,7 @@ def create_invite_app(
             abort(429)
         app = registry.enabled_app(app_id)
         email = normalize_email(request.form.get("email", ""))
-        if app is None or not isinstance(app.auth, CloudflareInvite) or email is None:
+        if app is None or not isinstance(app.auth, CloudflareInvite) or email is None or email == EMPTY_POLICY_EMAIL:
             return _DENIED, 403
         invite_id = verify_invite(state_path, app_id, request.form.get("invite_code", ""), now=now)
         if invite_id is None:
@@ -100,6 +102,10 @@ def create_invite_app(
             return _DENIED, 403
         if status != "applied":
             sync_policy(app, secrets_dir, state_path, api_base_url=base, timeout=timeout)
-        return redirect(f"https://{app.hostname}/", 303)
+        # Chromium applies the submitting page's form-action to the entire HTTP
+        # redirect chain, including Cloudflare's external sign-in hostname. A
+        # fresh document navigation avoids that restriction without widening CSP.
+        g.style_nonce = token_urlsafe(24)
+        return render_template("joined.html", destination=f"https://{app.hostname}/", style_nonce=g.style_nonce)
 
     return gateway

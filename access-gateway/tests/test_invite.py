@@ -7,7 +7,7 @@ from contextlib import closing
 from copy import deepcopy
 from unittest.mock import patch
 
-from access_gateway.cloudflare import CloudflareError, PolicyDriftError, normalize_email
+from access_gateway.cloudflare import EMPTY_POLICY_EMAIL, CloudflareError, PolicyDriftError, normalize_email
 from access_gateway.invite import create_invite_app
 from access_gateway.state import (
     StateError, block_member, create_invite, mark_policy_synced, policy_email_sets,
@@ -62,6 +62,17 @@ class InviteTests(CloudflareFixture):
         for value in (TOKEN, self.code, self.app.auth.account_id, "provider error details", "manual@example.test"):
             self.assertNotIn(value, response.get_data(as_text=True))
 
+    def assert_joined(self, response):
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('<meta http-equiv="refresh" content="0;url=https://gallery.example.test/">', html)
+        self.assertIn('href="https://gallery.example.test/"', html)
+        self.assertNotIn("Location", response.headers)
+        self.assertNotIn("<form", html)
+        self.assertNotIn(self.code, html)
+        self.assertNotIn("member@example.test", html)
+        self.assertIn("form-action 'self'", response.headers["Content-Security-Policy"])
+
     def test_join_page_security_headers_fields_and_no_query_string_prefill(self):
         nonces = set()
         for _ in range(2):
@@ -92,16 +103,16 @@ class InviteTests(CloudflareFixture):
         fresh = self.send(client=self.gateway.test_client())
         self.assertNotIn("Domain=", fresh.headers["Set-Cookie"])
 
-    def test_full_redemption_redirect_is_exact_and_repeat_does_not_contact_cloudflare(self):
+    def test_full_redemption_uses_fresh_document_navigation_to_exact_host(self):
         response = self.redeem(email="Member@EXAMPLE.TEST", next="https://evil.example/", redirect="//evil.example/")
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.location, "https://gallery.example.test/")
+        self.assert_joined(response)
+        self.assertNotIn("evil.example", response.get_data(as_text=True))
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertEqual(self.fake.emails, {"member@example.test"})
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (self.fake.emails, self.fake.emails))
         requests = deepcopy(self.fake.requests)
-        self.assertEqual(self.redeem().status_code, 303)
+        self.assert_joined(self.redeem())
         self.assertEqual(self.fake.requests, requests)
         self.assertEqual(len(self.fake.puts), 1)
 
@@ -128,7 +139,7 @@ class InviteTests(CloudflareFixture):
         self.assertEqual(self.send(method="POST", data=good, client=fresh).status_code, 403)
         self.assertEqual(self.fake.requests, [])
         # A non-browser POST without Origin still requires the valid double-submit token.
-        self.assertEqual(self.send(method="POST", data=good).status_code, 303)
+        self.assert_joined(self.send(method="POST", data=good))
 
     def test_post_rejects_wrong_content_type_and_oversized_body(self):
         response = self.send(method="POST", data='{"app_id":"family-gallery"}', headers={"Content-Type": "application/json"})
@@ -149,6 +160,7 @@ class InviteTests(CloudflareFixture):
             {"app_id": "unknown-app"}, {"app_id": "disabled-gallery"}, {"app_id": "family-game"},
             {"code": "not-a-real-code"}, {"code": expired}, {"code": revoked}, {"code": cross},
             {"email": "bad-email"}, {"email": "blocked@example.test"}, {"email": "blocked-pending@example.test"},
+            {"email": EMPTY_POLICY_EMAIL},
         ]
         expected = None
         for index, fields in enumerate(cases):
@@ -192,10 +204,10 @@ class InviteTests(CloudflareFixture):
         self.fake.fail_methods.clear()
         # A new worker and another redemption reconcile the earlier failed request too.
         self.client = self.make_gateway().test_client()
-        self.assertEqual(self.redeem(email="second@example.test").status_code, 303)
+        self.assert_joined(self.redeem(email="second@example.test"))
         self.assertEqual(self.fake.emails, {"first@example.test", "second@example.test"})
         calls = len(self.fake.requests)
-        self.assertEqual(self.redeem(email="first@example.test").status_code, 303)
+        self.assert_joined(self.redeem(email="first@example.test"))
         self.assertEqual(len(self.fake.requests), calls)
 
     def test_api_get_outage_retries_the_same_enrollment_without_duplicate_rules(self):
@@ -204,18 +216,22 @@ class InviteTests(CloudflareFixture):
         self.assertEqual(self.fake.puts, [])
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
         self.fake.fail_methods.clear()
-        self.assertEqual(self.redeem().status_code, 303)
-        self.assertEqual(self.redeem().status_code, 303)
+        self.assert_joined(self.redeem())
+        self.assert_joined(self.redeem())
         self.assertEqual(len(self.fake.puts), 1)
         self.assertEqual(self.fake.policy["include"], [{"email": {"email": "member@example.test"}}])
 
-    def test_unacknowledged_remote_commit_fails_closed_instead_of_relaxing_drift_check(self):
+    def test_unacknowledged_remote_commit_recovers_and_does_not_block_other_enrollments(self):
         with patch("access_gateway.cloudflare.mark_policy_synced", side_effect=sqlite3.OperationalError("unavailable")):
             self.assert_unavailable(self.redeem())
         self.assertEqual(self.fake.emails, {"member@example.test"})
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
-        self.assert_unavailable(self.redeem())
-        self.assertEqual(len(self.fake.puts), 1)
+        self.client = self.make_gateway().test_client()
+        self.assert_joined(self.redeem(email="second@example.test"))
+        self.assertEqual(len(self.fake.puts), 2)
+        self.assertEqual(self.fake.emails, {"member@example.test", "second@example.test"})
+        self.assert_joined(self.redeem())
+        self.assertEqual(len(self.fake.puts), 2)
 
     def test_every_single_writer_drift_case_returns_503_with_zero_puts(self):
         original = deepcopy(self.fake.policy)
@@ -236,7 +252,18 @@ class InviteTests(CloudflareFixture):
         self.assertEqual(self.fake.requests, [])
         self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
         self.token_path.chmod(0o600)
-        self.assertEqual(self.redeem().status_code, 303)
+        self.assert_joined(self.redeem())
+
+    def test_missing_attachment_and_unchanged_put_cannot_report_success(self):
+        del self.fake.application["policies"]
+        self.assert_unavailable(self.redeem())
+        self.assertEqual(self.fake.puts, [])
+        self.fake.application["policies"] = [self.app.auth.policy_id]
+        self.fake.ignore_put = True
+        self.assert_unavailable(self.redeem())
+        self.assertEqual(policy_email_sets(self.state_path, self.app.app_id), (set(), {"member@example.test"}))
+        self.fake.ignore_put = False
+        self.assert_joined(self.redeem())
 
     def test_state_and_cloudflare_failures_are_generic_and_do_not_erase_pending(self):
         for error in (CloudflareError, PolicyDriftError, StateError, sqlite3.OperationalError):
@@ -257,7 +284,7 @@ class InviteTests(CloudflareFixture):
             self.assertEqual(self.redeem(app_id=f"unknown-{index}").status_code, 403)
         self.assertEqual(self.redeem(app_id="another-unknown").status_code, 429)
         self.clock.return_value += 60
-        self.assertEqual(self.redeem().status_code, 303)
+        self.assert_joined(self.redeem())
 
     def test_missing_or_untrusted_client_ip_is_not_replaced_by_forwarded_for(self):
         for client_ip in ("", "bad-ip", "198.51.100.1, 198.51.100.2"):
@@ -282,7 +309,7 @@ class InviteTests(CloudflareFixture):
         def redeem_separately(email):
             return self.redeem(email=email, client=self.gateway.test_client())
 
-        self.fake.get_policy_hook = hold_snapshot
+        self.fake.after_put_hook = hold_snapshot
         with patch("access_gateway.invite.record_enrollment_pending", side_effect=observed_pending):
             with ThreadPoolExecutor(max_workers=2) as workers:
                 first = workers.submit(redeem_separately, "first@example.test")
@@ -292,8 +319,8 @@ class InviteTests(CloudflareFixture):
                     self.assertTrue(second_pending.wait(5))
                 finally:
                     release.set()
-                self.assertEqual(first.result(timeout=5).status_code, 303)
-                self.assertEqual(second.result(timeout=5).status_code, 303)
+                self.assert_joined(first.result(timeout=5))
+                self.assert_joined(second.result(timeout=5))
         self.assertEqual(self.fake.emails, {"first@example.test", "second@example.test"})
         self.assertEqual(len(self.fake.puts), 2)
         with closing(sqlite3.connect(self.state_path)) as db:
@@ -308,4 +335,4 @@ class InviteTests(CloudflareFixture):
         with patch.dict(os.environ, env):
             self.gateway = invite_from_env()
             self.client = self.gateway.test_client()
-            self.assertEqual(self.redeem().status_code, 303)
+            self.assert_joined(self.redeem())
