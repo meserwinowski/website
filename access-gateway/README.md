@@ -2,8 +2,9 @@
 
 This component validates the registry for opt-in, whole-host access and
 provides shared-password sign-in, sign-out and private session verification.
-It includes opt-in nginx configuration examples, but does not apply them or
-enroll Cloudflare users. Astro and its publisher do not use it.
+It also enrolls invited emails in dedicated Cloudflare Access reusable policies.
+It includes opt-in nginx configuration examples, but does not apply them.
+Astro and its publisher do not use it.
 
 ## Local checks
 
@@ -13,7 +14,7 @@ environment with the dependencies in `requirements.txt`:
 ```sh
 cd access-gateway
 python3 -m access_gateway validate-registry registry.example.json
-uv run --no-project --with-requirements requirements.txt python -m unittest discover -s tests
+python3 -m unittest discover -s tests -v
 ```
 
 For the nginx integration test, put an `auth_request`-enabled nginx on `PATH`
@@ -171,10 +172,10 @@ python3 -m access_gateway revoke-sessions \
 
 Run `python3 -m access_gateway init-state /path/to/private/state.sqlite3` only
 with an existing owner-only directory (mode `0700`). This explicitly
-initializes or migrates the database for shared-session revocation and login
-rate limits. Re-running it preserves existing state. It refuses to open
-databases with an unknown schema or unsafe file permissions. The gateway does
-not recreate missing state at runtime. If the database is lost or restored from
+initializes or migrates schema v3 for shared-session revocation, invitations,
+enrollments and rate limits. Re-running it preserves existing state. It refuses
+to open databases with an unknown schema or unsafe file permissions. The gateway
+does not recreate missing state at runtime. If the database is lost or restored from
 an older snapshot, rotate the shared-session signing keys before resuming
 traffic so previously revoked sessions cannot become valid again.
 
@@ -192,6 +193,88 @@ checks used at runtime. The output's parent must already exist, be owned by the
 current user, have mode `0700`, and not be a symlink. The command creates a new
 `0600` backup exclusively; it refuses any existing output, including dangling
 symlinks, and never overwrites a previous backup. No restart is required to back
-up state. Backups contain revocation and rate-limit state, not the registry or
-secret files; retain those separately in private storage. When restoring state,
-follow the signing-key rotation requirement above.
+up state. Backups contain session, invitation, enrollment and rate-limit state,
+not the registry or secret files; retain those separately in private storage.
+When restoring state, follow the signing-key rotation requirement above.
+
+## Cloudflare invite enrollment
+
+Run the separate public join app on its own HTTPS hostname, **not** on a
+Cloudflare-protected app host. The private WSGI listener still accepts only
+trusted ingress socket peers. Configure that ingress to replace `X-Access-Host`
+with the exact join hostname and `X-Access-Client-IP` with the verified client IP;
+strip incoming copies and do not trust browser-supplied forwarding headers.
+Expose only `/join`, disable caching, and never log form bodies or invite codes.
+
+```sh
+ACCESS_REGISTRY=/path/to/private/registry.json \
+ACCESS_SECRETS_DIR=/path/to/private/secrets \
+ACCESS_STATE_DB=/path/to/private/state.sqlite3 \
+ACCESS_TRUSTED_PROXIES=127.0.0.1 \
+ACCESS_JOIN_HOST=join.example.test \
+waitress-serve --listen=127.0.0.1:8082 --call access_gateway.wsgi:invite_from_env
+```
+
+Provision each enabled `cloudflare-invite` app with its own Access application
+and **GA reusable** allow policy, attached only to that application. The client
+uses `/accounts/{account_id}/access/apps/{application_id}` and
+`/accounts/{account_id}/access/policies/{policy_id}` (GET/PUT), **not** the legacy
+application-scoped policy endpoints. Start with an empty email-only include set
+matching SQLite, empty `exclude`/`require`, and configure Cloudflare's session
+duration separately (seven days). Store the per-app, minimally scoped Access
+policy read/write API token at `ACCESS_SECRETS_DIR / api_token_ref` as a current-
+user-owned `0600` regular file without symlinks or hardlinks. Tokens are read at
+sync time, not stored in SQLite. No new Python dependencies are required.
+
+Initialize/migrate state before starting workers. Owner-side Python helpers
+(run from `access-gateway/`) issue reusable, app-scoped invitations:
+
+```python
+from pathlib import Path
+from time import time
+from access_gateway.state import create_invite, revoke_invite, block_member
+
+state = Path("/path/to/private/state.sqlite3")
+now = int(time())
+invite_id, code = create_invite(state, "family-gallery", expires_at=now + 86400, now=now)
+# Deliver code privately, out of band. Only its SHA-256 digest is stored.
+# revoke_invite(state, "family-gallery", invite_id, now=int(time()))
+# block_member(state, "family-gallery", "member@example.test", now=int(time()))
+```
+
+Visitors manually enter the app ID, email and code at `https://join.example.test/join`.
+Query-string emails/codes are ignored. Successful enrollment redirects only to
+the app's primary `https://hostname/`, where Cloudflare still authenticates the
+email. Already-applied redemptions do not call Cloudflare again. The form uses
+strict-origin/CSRF checks, nonce-restricted styles, no-store responses, and fixed
+minute limits of five attempts per app/IP and ten per IP across all app IDs.
+All invalid enrollment cases receive the same generic `403`.
+
+Invitation expiry/revocation prevents future redemptions but does not remove
+existing members. `block_member` permanently prevents reusable-invite re-enrollment;
+for an applied member it queues removal. Apply queued changes with
+`access_gateway.cloudflare.sync_policy(app, secrets_dir, state)` (where `app`
+comes from `load_registry(registry_path).apps[app_id]`), or on the next new/pending
+enrollment sync. Blocking alone does not call Cloudflare or revoke its existing
+sessions; manage active Cloudflare sessions separately when immediate revocation
+is needed.
+
+All workers/writers must share the same private state directory and database.
+Per-app thread locks and persistent `flock` files serialize policy GET/PUT and
+member blocking; do not delete lock files while workers run. Unexpected remote
+emails, non-email rules, exclusions/requirements, shared policies or an unattached
+policy fail closed with generic `503`, without overwriting remote policy data.
+Do not manually edit a managed policy or run a second independent policy writer.
+
+Failed API calls leave pending additions/removals durable for a later sync. A
+retry reconciles them when the remote policy still matches locally acknowledged
+state. Cloudflare PUT and SQLite commit cannot be atomic: if Cloudflare applied a
+PUT but the reply/local acknowledgement was lost, strict drift detection also
+fails closed. Inspect and reconcile that ambiguous outcome privately before
+retrying; never bypass drift checks or reset the database to clear an error.
+Restoring an older backup also requires reviewing Cloudflare policy drift.
+
+`ACCESS_CLOUDFLARE_API_BASE` optionally overrides the default
+`https://api.cloudflare.com/client/v4` for tests; HTTPS is mandatory except for
+exact `127.0.0.1`/`localhost` HTTP endpoints. Tests use a real loopback
+`ThreadingHTTPServer`; they do not contact Cloudflare.
