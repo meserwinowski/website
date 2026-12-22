@@ -104,3 +104,37 @@ class RegistryTests(unittest.TestCase):
         self.gallery["session_days"] = 2
         with self.assertRaisesRegex(RegistryError, "Cloudflare sessions are fixed at 7 days"):
             self.load()
+
+    def test_routes_use_segment_boundaries_and_disabled_children_do_not_fall_back(self):
+        self.data = json.loads(EXAMPLE.with_name("routes.example.json").read_text())
+        root, child = self.data["apps"][:2]
+        root["enabled"] = True
+        self.assertIsNone(self.load().enabled_route(root["hostname"], "/admin/file"))
+        child.update(enabled=True, path="/admin/")
+        registry = self.load()
+        for path in ("/admin", "/admin/", "/admin/index.html?tab=1", "/admin/api/save"):
+            self.assertEqual(registry.enabled_route(root["hostname"], path).app_id, "game-admin")
+        for path in ("/", "/administrator", "/play?next=/admin"):
+            self.assertEqual(registry.enabled_route(root["hostname"], path).app_id, "family-game")
+        for path in ("", "/admin/../", "/admin%2Ffile", "//admin", "/admin\\file"):
+            self.assertIsNone(registry.enabled_route(root["hostname"], path))
+
+    def test_children_must_cover_parent_aliases_in_either_order(self):
+        self.data = json.loads(EXAMPLE.with_name("routes.example.json").read_text())
+        self.data["apps"][0]["aliases"] = ["other.example.test"]
+        for _ in range(2):
+            with self.assertRaisesRegex(RegistryError, "same hostnames"):
+                self.load()
+            self.data["apps"].reverse()
+
+    def test_rejects_ambiguous_and_incomplete_policies(self):
+        for fields in (
+            {"path": "/"}, {"path": "/login"}, {"path": "/admin/../"}, {"path": "/login-assets"},
+            {"access": {"internet": "both", "tailscale": "password"}},
+            {"access": {"internet": "password", "tailscale": "none"}},
+            {"access": {"internet": "password", "tailscale": "blocked", "cloudflare_profile": "family"}},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(RegistryError):
+                self.data = json.loads(EXAMPLE.with_name("routes.example.json").read_text())
+                self.data["apps"][1].update(fields)
+                self.load()

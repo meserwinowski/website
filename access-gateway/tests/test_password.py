@@ -110,6 +110,23 @@ class SharedPasswordTests(unittest.TestCase):
         self.clock.return_value = NOW + MAX_SESSION_DAYS * DAY
         self.assertEqual(self.send(VERIFY).status_code, 401)
 
+    def test_only_the_configured_listener_can_satisfy_each_policy(self):
+        def verify(channel, uri="/"):
+            return self.send(VERIFY, headers={"X-Access-Channel": channel, "X-Access-URI": uri}).status_code
+
+        self.game["access"] = {"tailscale": "blocked", "internet": "cloudflare", "cloudflare_profile": "family"}
+        self.client = self.make_client()
+        self.assertEqual(verify("cloudflare:family"), 204)
+        for channel in ("cloudflare:other", "internet", "tailscale", ""):
+            self.assertEqual(verify(channel), 403)
+        self.assertEqual(verify("cloudflare:family", "/a/../b"), 403)
+        self.assertEqual(verify("cloudflare:family", ""), 403)
+        self.game["access"] = {"tailscale": "password", "internet": "password"}
+        self.client = self.make_client()
+        self.assertEqual(verify("internet"), 401)
+        self.assertEqual(verify("tailscale"), 401)
+        self.assertEqual(verify("cloudflare:family"), 403)
+
     def test_shorter_session_stays_short_after_settings_increase(self):
         self.game["session_days"] = 2
         self.client = self.make_client()

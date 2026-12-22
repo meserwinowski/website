@@ -9,6 +9,7 @@ from typing import Mapping
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _PROVIDER_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
+_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 MAX_SESSION_DAYS = 7
 
 
@@ -31,6 +32,22 @@ class CloudflareInvite:
 
 
 @dataclass(frozen=True)
+class AccessPolicy:
+    tailscale: str
+    internet: str
+    cloudflare_profile: str | None
+
+    def check(self, channel: str) -> str:
+        if channel == "tailscale":
+            return self.tailscale
+        if self.cloudflare_profile and channel == f"cloudflare:{self.cloudflare_profile}":
+            return "password" if self.internet == "both" else "cloudflare"
+        if channel == "internet" and self.internet == "password":
+            return "password"
+        return "blocked"
+
+
+@dataclass(frozen=True)
 class App:
     app_id: str
     hostname: str
@@ -39,20 +56,50 @@ class App:
     enabled: bool
     session_days: int
     auth: SharedPassword | CloudflareInvite
+    path: str
+    access: AccessPolicy | None
+
+    @property
+    def login_path(self) -> str:
+        return self.path.rstrip("/") + "/login"
 
 
 @dataclass(frozen=True)
 class Registry:
     apps: Mapping[str, App]
-    _hosts: Mapping[str, App]
+    _hosts: Mapping[str, Mapping[str, App]]
 
     def enabled_app(self, app_id: str) -> App | None:
         app = self.apps.get(app_id)
         return app if app and app.enabled else None
 
     def enabled_host(self, hostname: str) -> App | None:
-        app = self._hosts.get(hostname)
-        return app if app and app.enabled else None
+        return self.enabled_route(hostname, "/")
+
+    def enabled_route(self, hostname: str, uri: str) -> App | None:
+        routes = self._hosts.get(hostname)
+        if not routes:
+            return None
+        if "/" in routes and routes["/"].access is None:
+            return self.enabled_app(routes["/"].app_id)
+        # Match complete segments only. Never fall back past a disabled child.
+        path = uri.partition("?")[0]
+        if not _valid_path(path):
+            return None
+        path = path.rstrip("/")
+        while path:
+            if path in routes:
+                return self.enabled_app(routes[path].app_id)
+            path = path.rpartition("/")[0]
+        return self.enabled_app(routes["/"].app_id) if "/" in routes else None
+
+
+def _valid_path(path: str) -> bool:
+    # Opt-in routes use the same literal paths at the edge, nginx and backend.
+    return path == "/" or (
+        path.startswith("/") and "//" not in path
+        and all(_SEGMENT.fullmatch(part) for part in path.strip("/").split("/"))
+    )
 
 
 def _object(value, context, required, optional=()):
@@ -112,12 +159,26 @@ def _auth(value, context):
             raise RegistryError(f"{context}.mode: expected shared-password or cloudflare-invite")
 
 
+def _access(value, context):
+    _object(value, context, {"tailscale", "internet"}, {"cloudflare_profile"})
+    if value["tailscale"] not in ("password", "blocked"):
+        raise RegistryError(f"{context}.tailscale: expected password or blocked")
+    if value["internet"] not in ("password", "cloudflare", "both", "blocked"):
+        raise RegistryError(f"{context}.internet: invalid access mode")
+    profile = None
+    if value["internet"] in ("both", "cloudflare"):
+        profile = _name(value.get("cloudflare_profile"), f"{context}.cloudflare_profile")
+    elif "cloudflare_profile" in value:
+        raise RegistryError(f"{context}: unexpected Cloudflare profile")
+    return AccessPolicy(value["tailscale"], value["internet"], profile)
+
+
 def _app(value, context):
     _object(
         value,
         context,
         {"app_id", "hostname", "upstream_ref", "auth"},
-        {"aliases", "enabled", "session_days"},
+        {"aliases", "enabled", "session_days", "path", "access"},
     )
     aliases = value.get("aliases", [])
     if not isinstance(aliases, list):
@@ -126,6 +187,15 @@ def _app(value, context):
     if type(enabled) is not bool:
         raise RegistryError(f"{context}.enabled: expected a boolean")
     auth = _auth(value["auth"], f"{context}.auth")
+    path = value.get("path", "/")
+    access = _access(value["access"], f"{context}.access") if "access" in value else None
+    if "path" in value and access is None:
+        raise RegistryError(f"{context}.path: requires an explicit access policy")
+    if access and not isinstance(auth, SharedPassword):
+        raise RegistryError(f"{context}.access: incompatible with invite enrollment")
+    if (not isinstance(path, str) or not _valid_path(path)
+            or {"login", "_access", "login-assets", "cdn-cgi"}.intersection(path.split("/"))):
+        raise RegistryError(f"{context}.path: invalid or reserved route")
     session_days = value.get("session_days", MAX_SESSION_DAYS)
     if type(session_days) is not int or not 1 <= session_days <= MAX_SESSION_DAYS:
         raise RegistryError(f"{context}.session_days: expected a whole number from 1 to {MAX_SESSION_DAYS}")
@@ -139,6 +209,8 @@ def _app(value, context):
         enabled=enabled,
         session_days=session_days,
         auth=auth,
+        path=path.rstrip("/") or "/",
+        access=access,
     )
 
 
@@ -179,9 +251,16 @@ def load_registry(path: Path) -> Registry:
             raise RegistryError(f"{context}.app_id: duplicate app ID")
         apps[app.app_id] = app
         for hostname in (app.hostname, *app.aliases):
-            if hostname in hosts:
+            routes = hosts.setdefault(hostname, {})
+            if app.path in routes or (routes and app.access is None) or ("/" in routes and routes["/"].access is None):
                 raise RegistryError(f"{context}: duplicate hostname or alias")
-            hosts[hostname] = app
+            if any(route.upstream_ref != app.upstream_ref for route in routes.values()):
+                raise RegistryError(f"{context}: routes on one host must use the same upstream")
+            if routes:
+                first = next(iter(routes.values()))
+                if {first.hostname, *first.aliases} != {app.hostname, *app.aliases}:
+                    raise RegistryError(f"{context}: routes must cover the same hostnames and aliases")
+            routes[app.path] = app
         if isinstance(app.auth, CloudflareInvite):
             application = (app.auth.account_id, app.auth.application_id)
             policy = (app.auth.account_id, app.auth.policy_id)
@@ -194,4 +273,4 @@ def load_registry(path: Path) -> Registry:
                 raise RegistryError(f"{context}.auth: session key references cannot be shared")
             session_keys.add(app.auth.session_key_ref)
 
-    return Registry(MappingProxyType(apps), MappingProxyType(hosts))
+    return Registry(MappingProxyType(apps), MappingProxyType({h: MappingProxyType(r) for h, r in hosts.items()}))

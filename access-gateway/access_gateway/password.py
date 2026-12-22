@@ -81,7 +81,7 @@ def _form(next_path: str, *, invalid: bool = False, page: str | None = None):
     new_token = not _CSRF_TOKEN.fullmatch(csrf)
     if new_token:
         csrf = token_urlsafe(32)
-    fields = dict(csrf=csrf, next_path=next_path, invalid=invalid)
+    fields = dict(csrf=csrf, next_path=next_path, invalid=invalid, login_path=g.get("login_path", "/login"))
     if page is None:
         g.style_nonce = token_urlsafe(24)
         rendered = render_template("password.html", **fields, hostname=g.access_host, style_nonce=g.style_nonce)
@@ -110,14 +110,19 @@ def create_app(
     *, login_page_path: Path | None = None,
 ) -> Flask:
     """Create the password gateway; route to it only from a private ingress."""
-    peers = frozenset(_ip(value) for value in trusted_proxies)
-    if not peers or None in peers:
+    proxies = tuple(trusted_proxies)
+    # Waitress sets REMOTE_ADDR to the literal "localhost" on Unix sockets.
+    unix_only = proxies == ("unix",)
+    peers = frozenset(_ip(value) for value in proxies)
+    if not unix_only and (not peers or None in peers):
         raise ValueError("configure at least one valid trusted ingress IP")
     registry = load_registry(registry_path)
     credentials = {}
     used_keys = set()
     for app in registry.apps.values():
         if not app.enabled or not isinstance(app.auth, SharedPassword):
+            continue
+        if app.access and app.access.tailscale == "blocked" and app.access.internet not in ("password", "both"):
             continue
         password_hash = _read_secret(secrets_dir, app.auth.password_hash_ref)
         key = _read_secret(secrets_dir, app.auth.session_key_ref)
@@ -137,17 +142,39 @@ def create_app(
 
     @gateway.before_request
     def select_app():
-        if _ip(request.remote_addr) not in peers:
+        if unix_only:
+            if request.remote_addr != "localhost":
+                abort(403)
+        elif _ip(request.remote_addr) not in peers:
             abort(403)
         hostname = request.headers.get("X-Access-Host", "")
-        app = registry.enabled_host(hostname)
-        if app is None or app.app_id not in credentials:
+        uri = request.headers.get("X-Access-URI", "")
+        channel = request.headers.get("X-Access-Channel", "")
+        app = registry.enabled_route(hostname, uri)
+        if app is None:
+            abort(403 if request.endpoint == "verify" and channel else 404)
+        if app.access:
+            check = app.access.check(channel)
+            if check == "blocked":
+                abort(403)
+            if check == "cloudflare":
+                if request.endpoint != "verify":
+                    abort(404)
+                return "", 204
+        elif channel not in ("", "tailscale"):
+            abort(403)
+        if app.app_id not in credentials:
+            abort(404)
+        if request.endpoint == "login" and request.path != app.login_path:
             abort(404)
         g.access_app = app
         g.access_host = hostname
+        g.login_path = app.login_path
+        g.session_cookie = _SESSION_COOKIE if app.path == "/" else f"{_SESSION_COOKIE}.{app.app_id}"
         g.password_hash, key = credentials[app.app_id]
+        scope = "" if app.path == "/" else f":{app.path}"
         g.signer = URLSafeTimedSerializer(
-            key, salt=f"website-access-session:{app.app_id}:{hostname}", signer_kwargs={"digest_method": sha256}
+            key, salt=f"website-access-session:{app.app_id}:{hostname}{scope}", signer_kwargs={"digest_method": sha256}
         )
 
     @gateway.after_request
@@ -171,24 +198,31 @@ def create_app(
     def state_unavailable(_error):
         return "Access service unavailable.", 503
 
+    def destination(value: str) -> str:
+        path = _next_path(value)
+        if registry.enabled_route(g.access_host, path) is not g.access_app:
+            return g.access_app.path
+        return path
+
     @gateway.get(f"{_ACCESS_PREFIX}/sign-in-redirect")
     def sign_in_redirect():
-        return_uri = _next_path(request.headers.get("X-Access-Return-URI", "/"))
+        return_uri = destination(request.headers.get("X-Access-Return-URI", "/"))
         query = urlencode({"next": return_uri})
-        return redirect(f"https://{g.access_host}/login?{query}", 303)
+        return redirect(f"https://{g.access_host}{g.login_path}?{query}", 303)
 
+    @gateway.route("/<path:prefix>/login", methods=["GET", "POST"])
     @gateway.route("/login", methods=["GET", "POST"])
-    def login():
+    def login(prefix=None):
         if request.method != "POST":
-            return _form(_next_path(request.args.get("next", "/")), page=login_page)
+            return _form(destination(request.args.get("next", "/")), page=login_page)
         if request.mimetype != "application/x-www-form-urlencoded":
             abort(415)
         if request.form.get("intent") == "sign-out":
             # A static app cannot embed the login CSRF token. Require the exact HTTPS origin.
             if request.headers.get("Origin") != f"https://{g.access_host}":
                 abort(403)
-            response = redirect(f"https://{g.access_host}/login", 303)
-            response.delete_cookie(_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="Lax")
+            response = redirect(f"https://{g.access_host}{g.login_path}", 303)
+            response.delete_cookie(g.session_cookie, path="/", secure=True, httponly=True, samesite="Lax")
             return response
         _check_csrf()
         client = _ip(request.headers.get("X-Access-Client-IP"))
@@ -197,7 +231,7 @@ def create_app(
         app = g.access_app
         if not take_login_attempt(state_path, app.app_id, str(client), int(time())):
             abort(429)
-        next_path = _next_path(request.form.get("next", "/"))
+        next_path = destination(request.form.get("next", "/"))
         password = request.form.get("password", "")
         if (
             not password
@@ -208,12 +242,12 @@ def create_app(
         version = session_version(state_path, app.app_id)
         token = g.signer.dumps([version, app.session_days])
         response = redirect(f"https://{g.access_host}{next_path}", 303)
-        _cookie(response, _SESSION_COOKIE, token, app.session_days * _DAY, "Lax")
+        _cookie(response, g.session_cookie, token, app.session_days * _DAY, "Lax")
         return response
 
     @gateway.get(f"{_ACCESS_PREFIX}/verify")
     def verify():
-        token = request.cookies.get(_SESSION_COOKIE)
+        token = request.cookies.get(g.session_cookie)
         if not token:
             return "", 401
         try:

@@ -92,10 +92,10 @@ class NativeTunnelCLITests(unittest.TestCase):
         self.executable = str(Path(executable).resolve())
         self.home = self.enterContext(tempfile.TemporaryDirectory(prefix="native-cloudflared-"))
 
-    def cli(self, *args):
+    def cli(self, *args, config=CONFIG):
         # Do not inherit credentials, a user's tunnel config or provider env vars.
         result = subprocess.run(
-            [self.executable, "tunnel", "--config", str(CONFIG), "ingress", *args],
+            [self.executable, "tunnel", "--config", str(config), "ingress", *args],
             cwd=ROOT, env={"PATH": os.environ.get("PATH", ""), "HOME": self.home, "NO_COLOR": "1"},
             capture_output=True, text=True, timeout=15,
         )
@@ -104,6 +104,29 @@ class NativeTunnelCLITests(unittest.TestCase):
 
     def test_installed_cloudflared_validates_actual_example_offline(self):
         self.cli("validate")
+
+    def test_routed_example_selects_the_expected_socket_and_audience(self):
+        config = CONFIG.with_name("routes.example.yml")
+        self.cli("validate", config=config)
+        rules = json.loads(config.read_text(), object_pairs_hook=unique_fields)["ingress"]
+        apps = json.loads((ROOT / "routes.example.json").read_text())["apps"]
+        for suffix, index, audience in (
+            ("/admin", 1, None), ("/admin/login", 1, None),
+            ("/members", 2, "a"), ("/members/doc?q=/admin", 2, "a"),
+            ("/memberships", 0, "b"), ("/login", 0, "b"), ("/", 0, "b"),
+        ):
+            with self.subTest(suffix=suffix):
+                app = apps[index]
+                output = self.cli("rule", f"https://{app['hostname']}{suffix}", config=config)
+                rule = rules[int(re.search(r"Matched rule #(\d+)", output, re.IGNORECASE)[1])]
+                self.assertEqual(rule["hostname"], app["hostname"])
+                if audience is None:
+                    self.assertEqual(rule["service"], "http_status:403")
+                else:
+                    profile = app["access"]["cloudflare_profile"]
+                    self.assertEqual(rule["service"], f"unix:/run/{profile}-ingress/nginx.sock")
+                    self.assertEqual(rule["originRequest"], {"access": {**ACCESS, "audTag": [audience * 64]}})
+        self.assertEqual(rules[-1], {"service": "http_status:404"})
 
     def test_installed_cloudflared_matches_synthetic_urls_offline(self):
         for url in (*ALLOWED_URLS, *DENIED_URLS):

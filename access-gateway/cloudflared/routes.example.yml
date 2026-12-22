@@ -1,0 +1,35 @@
+{
+  "tunnel": "00000000-0000-4000-8000-000000000005",
+  "credentials-file": "/etc/cloudflared/private/game-tunnel-credentials.json",
+  "ingress": [
+    {
+      "hostname": "game.example.test",
+      "path": "^/admin(/|$)",
+      "service": "http_status:403"
+    },
+    {
+      "hostname": "game.example.test",
+      "path": "^/members(/|$)",
+      "service": "unix:/run/members-ingress/nginx.sock",
+      "originRequest": {
+        "access": {
+          "required": true,
+          "teamName": "synthetic-website-team",
+          "audTag": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+        }
+      }
+    },
+    {
+      "hostname": "game.example.test",
+      "service": "unix:/run/family-ingress/nginx.sock",
+      "originRequest": {
+        "access": {
+          "required": true,
+          "teamName": "synthetic-website-team",
+          "audTag": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+        }
+      }
+    },
+    {"service": "http_status:404"}
+  ]
+}

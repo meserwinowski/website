@@ -34,6 +34,7 @@ class FixtureApp(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.requests.append(("GET", self.path))
+        self.server.last_headers = self.headers
         if self.headers.get("Upgrade") == "websocket" and self.headers.get("Connection") == "upgrade":
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
@@ -56,6 +57,7 @@ class FixtureApp(BaseHTTPRequestHandler):
     def respond(self, body):
         self.send_response(200)
         self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("Set-Cookie", "fixture=unexpected")
         self.end_headers()
         self.wfile.write(body)
 
@@ -66,7 +68,9 @@ def _available_port():
         return sock.getsockname()[1]
 
 
-class NginxTests(unittest.TestCase):
+class NginxFixture(unittest.TestCase):
+    routed = False
+
     def setUp(self):
         nginx = os.environ.get("NGINX_BIN") or shutil.which("nginx")
         if not nginx:
@@ -86,6 +90,11 @@ class NginxTests(unittest.TestCase):
         while gateway_port == self.port:
             gateway_port = _available_port()
         gateway_env = self.gateway_environment()
+        gateway_socket = self.directory / "gateway.sock"
+        listen = f"--listen=127.0.0.1:{gateway_port}"
+        if self.routed:
+            listen = f"--unix-socket={gateway_socket}"
+            gateway_env["ACCESS_TRUSTED_PROXIES"] = "unix"
         self.login_root = self.directory / "login-ui"
         (self.login_root / "login").mkdir(parents=True)
         (self.login_root / "login-assets").mkdir()
@@ -103,14 +112,18 @@ class NginxTests(unittest.TestCase):
             "gateway",
             [
                 sys.executable, "-c", "from waitress.runner import run; run()",
-                f"--listen=127.0.0.1:{gateway_port}", "--call", "access_gateway.wsgi:from_env",
+                listen, "--call", "access_gateway.wsgi:from_env",
             ],
             env=gateway_env,
         )
-        self.wait_for(self.gateway, gateway_port, "gateway")
+        self.wait_for(self.gateway, gateway_socket if self.routed else gateway_port, "gateway")
 
         example = (ROOT / "nginx/protected-host.example.conf").read_text(encoding="utf-8")
-        site = example.replace(":8080", f":{self.port}").replace(":8081", f":{gateway_port}")
+        upstream = f"unix:{gateway_socket}" if self.routed else f"127.0.0.1:{gateway_port}"
+        site = example.replace(":8080", f":{self.port}").replace("127.0.0.1:8081", upstream)
+        if not self.routed:
+            # Existing whole-host installations have neither listener override.
+            site = site.replace("set $access_channel tailscale;", "").replace("set $access_client_ip $remote_addr;", "")
         site = site.replace(":8082", f":{fixture_app.server_port}")
         site = site.replace(
             "# set $access_login_assets_root /path/to/private/login-ui/dist;",
@@ -120,6 +133,11 @@ class NginxTests(unittest.TestCase):
             "include access-gateway/nginx/login-assets.conf;",
         )
         site += site[site.rindex("\nserver {"):].replace(HOST, ALIAS)
+        self.tunnel = self.directory / "tunnel.sock"
+        self.members = self.directory / "members.sock"
+        site += (ROOT / "nginx/cloudflare-password.example.conf").read_text().replace(
+            "/run/family-ingress/nginx.sock", str(self.tunnel)
+        ).replace("/run/members-ingress/nginx.sock", str(self.members))
         site += f"server {{ listen 127.0.0.1:{self.port}; server_name public.example.test; return 200 public; }}"
         shutil.copytree(ROOT / "nginx", self.directory / "access-gateway/nginx")
         (self.directory / "nginx.conf").write_text(
@@ -143,14 +161,23 @@ class NginxTests(unittest.TestCase):
         app = registry["apps"][0]
         app["enabled"] = True
         app["session_days"] = 2
+        if self.routed:
+            app["access"] = {"tailscale": "password", "internet": "both", "cloudflare_profile": "family"}
+            for child in json.loads((ROOT / "routes.example.json").read_text())["apps"][1:]:
+                child.update(enabled=True, aliases=app["aliases"])
+                registry["apps"].append(child)
         registry_path.write_text(json.dumps(registry), encoding="utf-8")
-        for ref, content in (
-            (app["auth"]["password_hash_ref"], generate_password_hash(PASSWORD, method="scrypt:32768:8:1")),
-            (app["auth"]["session_key_ref"], token_urlsafe(32)),
-        ):
-            secret = self.directory / ref
-            secret.touch(mode=0o600)
-            secret.write_text(content, encoding="ascii")
+        for entry in registry["apps"]:
+            if not entry.get("enabled"):
+                continue
+            password = PASSWORD if entry is app else entry["path"][1:] + " pass"
+            for ref, content in (
+                (entry["auth"]["password_hash_ref"], generate_password_hash(password, method="scrypt:32768:8:1")),
+                (entry["auth"]["session_key_ref"], token_urlsafe(32)),
+            ):
+                secret = self.directory / ref
+                secret.touch(mode=0o600)
+                secret.write_text(content, encoding="ascii")
         return {
             **os.environ,
             "ACCESS_REGISTRY": str(registry_path),
@@ -177,19 +204,27 @@ class NginxTests(unittest.TestCase):
                 process.kill()
                 process.wait(timeout=5)
 
-    def wait_for(self, process, port, name):
+    def wait_for(self, process, address, name):
         for _ in range(100):
             if process.poll() is not None:
                 break
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                if isinstance(address, Path):
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.connect(str(address))
+                        return
+                with socket.create_connection(("127.0.0.1", address), timeout=0.1):
                     return
             except OSError:
                 time.sleep(0.05)
         self.fail((self.directory / f"{name}.log").read_text(encoding="utf-8"))
 
-    def send(self, path, *, host=HOST, method="GET", headers=None, body=None):
+    def send(self, path, *, host=HOST, method="GET", headers=None, body=None, tunnel=False):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        if tunnel:
+            connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.sock.settimeout(5)
+            connection.sock.connect(str(self.members if tunnel == "members" else self.tunnel))
         try:
             connection.request(method, path, body=body, headers={"Host": host, **(headers or {})})
             response = connection.getresponse()
@@ -197,6 +232,80 @@ class NginxTests(unittest.TestCase):
         finally:
             connection.close()
 
+
+class RoutedNginxTests(NginxFixture):
+    routed = True
+
+    def test_listener_and_path_must_agree_and_private_headers_stop_at_nginx(self):
+        headers = {
+            "X-Access-Channel": "cloudflare:members", "X-Access-URI": "/members",
+            "X-Access-Host": ALIAS, "Authorization": "synthetic", "Cookie": "fixture=value",
+            "Cf-Access-Jwt-Assertion": "synthetic", "Cf-Access-Authenticated-User-Email": "fixture@example.test",
+        }
+        path = "/members/report?tab=/admin&search=two%20words"
+        self.assertEqual(self.send(path, headers=headers)[0], 401)
+        self.assertEqual(self.send(path, tunnel=True, headers=headers)[0], 403)
+        for denied in ("/", "/memberships", "/members%2Freport", "/members/../admin", "/members//file"):
+            with self.subTest(denied=denied):
+                self.assertEqual(self.send(denied, tunnel="members", headers=headers)[0], 403)
+        self.assertEqual(self.send("/members/login", tunnel="members")[0], 404)
+        self.assertEqual(self.send("/admin/api/data", headers=NAVIGATION)[0], 401)
+        self.assertEqual(self.fixture_app.requests, [])
+        status, response, body = self.send(path, tunnel="members", headers=headers)
+        self.assertEqual((status, body), (200, (path + "||").encode()))
+        self.assertNotIn("Set-Cookie", response)
+        for name in headers:
+            self.assertNotIn(name, self.fixture_app.last_headers)
+
+    def test_tunnel_still_requires_password_and_respects_private_subtree(self):
+        # The socket is downstream of cloudflared's audience check.
+        headers = {**NAVIGATION, "CF-Connecting-IP": "192.0.2.20", "X-Access-Channel": "tailscale"}
+        status, response, _ = self.send("/play", tunnel=True, headers=headers)
+        self.assertEqual(status, 303)
+        self.assertEqual(urlsplit(response["Location"]).path, "/login")
+        self.assertEqual(self.send("/admin", tunnel=True, headers=headers)[0], 403)
+        self.assertEqual(self.send("/admin/login", tunnel=True, headers=headers)[0], 403)
+        self.assertEqual(self.send("/", tunnel=True, host=ALIAS)[0], 421)
+        self.assertEqual(self.fixture_app.requests, [])
+        status, response, form = self.send("/login", tunnel=True, headers=headers)
+        self.assertEqual(status, 200)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', form)[1].decode()
+        status, response, _ = self.send(
+            "/login", tunnel=True, method="POST",
+            headers={**headers, "Content-Type": "application/x-www-form-urlencoded",
+                     "Origin": f"https://{HOST}", "Cookie": response["Set-Cookie"].split(";")[0]},
+            body=urlencode({"password": PASSWORD, "csrf": csrf, "next": "/play"}),
+        )
+        self.assertEqual(status, 303)
+        cookie = {"Cookie": response["Set-Cookie"].split(";")[0]}
+        self.assertEqual(self.send("/play", tunnel=True, headers={**headers, **cookie})[0], 200)
+        self.assertEqual(self.send("/play", headers=cookie)[0], 200)
+        self.assertEqual(self.send("/admin/api", headers=cookie)[0], 401)
+        status, response, _ = self.send("/admin/", headers={**NAVIGATION, **cookie})
+        self.assertEqual((status, urlsplit(response["Location"]).path), (303, "/admin/login"))
+        self.assertIn(b'action="/admin/login"', self.send("/admin/login")[2])
+
+    def test_child_login_uses_its_own_password_and_session(self):
+        _, response, form = self.send("/admin/login?next=/admin/file")
+        headers = {"Cookie": response["Set-Cookie"].split(";")[0], "Origin": f"https://{HOST}",
+                   "Content-Type": "application/x-www-form-urlencoded"}
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', form)[1].decode()
+        def submit(password):
+            return self.send("/admin/login", method="POST", headers=headers,
+                             body=urlencode({"csrf": csrf, "password": password, "next": "/admin/file"}))
+        self.assertEqual(submit(PASSWORD)[0], 401)
+        status, response, _ = submit("admin pass")
+        self.assertEqual((status, response["Location"]), (303, f"https://{HOST}/admin/file"))
+        cookie = {"Cookie": response["Set-Cookie"].split(";")[0]}
+        self.assertTrue(cookie["Cookie"].startswith("__Host-website-access.game-admin="))
+        self.assertIn("Path=/;", response["Set-Cookie"])
+        self.assertIn("Secure", response["Set-Cookie"])
+        self.assertEqual(self.send("/admin/file", headers=cookie)[0], 200)
+        self.assertEqual(self.send("/", headers=cookie)[0], 401)
+        self.assertEqual(self.send("/admin/file", tunnel=True, headers=cookie)[0], 403)
+
+
+class NginxTests(NginxFixture):
     def test_exact_host_ingress_login_and_fail_closed_forwarding(self):
         for path in ("/", "/assets/turkey.js", "/api", "/api/score"):
             with self.subTest(path=path):

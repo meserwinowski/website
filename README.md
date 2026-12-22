@@ -4,6 +4,9 @@
 
 A personal portfolio and posts site built with [Astro](https://astro.build/) and [Tailwind CSS v4](https://tailwindcss.com/), served via nginx on a Synology NAS. Templates and synthetic fixtures remain public; authored content and images live in a separate private publishing repository.
 
+The [access gateway](access-gateway/README.md) has separate staging builds and
+operator-managed routes. Publishing the portfolio leaves those routes unchanged.
+
 ## Build & Deployment
 
 ### Prerequisites

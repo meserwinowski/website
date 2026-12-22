@@ -1,6 +1,6 @@
 # Access gateway
 
-This component validates the registry for opt-in, whole-host access and
+This component validates the registry for opt-in hosts and path prefixes and
 provides shared-password sign-in, sign-out and private session verification.
 It also includes separate opt-in cloudflared/nginx examples for native Cloudflare
 Access, without a Python login or enrollment service. No example is applied
@@ -14,17 +14,20 @@ environment with the dependencies in `requirements.txt`:
 ```sh
 cd access-gateway
 python3 -S -B -m access_gateway validate-registry registry.example.json
+python3 -S -B -m access_gateway validate-registry routes.example.json
 python3 -B -m unittest discover -s tests -v
 ```
 
-For the nginx integration test, put an `auth_request`-enabled nginx on `PATH`
-or pass its absolute path as `NGINX_BIN`. The test uses loopback only and shuts
-down its own nginx and gateway processes.
+For full integration coverage, put an `auth_request`-enabled nginx and cloudflared
+on `PATH` or set `NGINX_BIN` and `CLOUDFLARED_BIN` to the executables. The tests
+use loopback and temporary Unix sockets, shut down their own processes and run
+cloudflared's configuration checks offline.
 
 `registry.example.json` contains synthetic values only. Keep the real registry,
 secret material and state outside the public checkout, build output and private
 content export. Each app has an exact lowercase DNS hostname and optional
-explicit aliases, all unique even across disabled apps. Apps default to disabled.
+explicit aliases. Each host/path pair is unique even across disabled apps.
+Apps default to disabled.
 For shared-password apps, set `"session_days": 2` (or any whole number from
 1 to 7) in the app entry, next to `enabled`. The default and hard maximum are
 seven days. Verification and page visits never extend the original expiry.
@@ -41,6 +44,64 @@ The **disabled `cloudflare-invite` registry example is the parked invite-enrollm
 design**, not the native mode below. Leave it disabled. Native cloudflared/nginx
 does not read the registry or use its `api_token_ref`, application ID or policy ID.
 Its app AUD is configured separately in cloudflared. Do not mix the two designs.
+
+## Choosing access by network and path
+
+`routes.example.json` pairs with `nginx/protected-host.example.conf`,
+`nginx/cloudflare-password.example.conf` and `cloudflared/routes.example.yml`.
+All entries start disabled. The following table shows the intended policy
+after provisioning and enabling the examples:
+
+| Host and path | Tailscale | Internet, including home Wi-Fi without Tailscale |
+| --- | --- | --- |
+| `game.example.test/` | Shared password | Cloudflare Access, then shared password (`both`) |
+| `/admin` and descendants | Separate admin password | Blocked |
+| `/members` and descendants | Separate members password | Cloudflare Access only, using the members audience |
+
+The staging pilot uses the first row for the whole test host. The child paths
+are examples only. The public portfolio uses none of these listeners.
+
+1. **Select the network at ingress.** Restrict the private HTTPS proxy to
+   Tailscale sources. Set `$access_channel tailscale` there. For split DNS,
+   give only Tailscale DNS clients the private A record and return NODATA for
+   AAAA, HTTPS and SVCB. On Pi-hole, scope both exact-host rules to a separate
+   client group and keep its clients in Default for normal filtering. Remove
+   global local records for this host. Ordinary LAN and public clients should
+   resolve Cloudflare. DNS selects a destination; the proxy enforces access.
+2. **Bind the public listener to the Access application.** Use an exact hostname,
+   named-email Allow policy, one-time PIN and cache bypass. Cover the login,
+   assets and all app requests. Configure cloudflared to require the matching
+   team and single app AUD before using that profile's private socket. Assign
+   `$access_channel cloudflare:<profile>` only on that socket. Keep the socket
+   permissions described below. Only this listener uses `CF-Connecting-IP`.
+   Never select a profile from browser headers.
+3. **Match the routing layers.** Put more specific tunnel rules before the host
+   default. A distinct Access application needs a matching path in the dashboard,
+   its own AUD, socket and nginx server block. An app's `cloudflare_profile` is a
+   local label for that binding. The registry does not configure Cloudflare.
+   A missing or mismatched channel denies access. `internet: password` requires
+   a separate trusted listener set to `internet`; neither example exposes one.
+   `tailscale` accepts `password` or `blocked`.
+4. **Provision each password separately.** Use one app ID, password hash and
+   signing key per route. Reload the gateway after registry changes. The longest
+   complete segment prefix wins; a disabled child denies access. Routes on one
+   host must share their upstream and full set of aliases. Use literal,
+   case-sensitive ASCII paths with letters, digits, `_`, `-` and non-leading
+   dots. Encoded or ambiguous paths are rejected; query strings do not select
+   the route. Reserve `login`, `_access`, `login-assets` and `cdn-cgi`.
+
+Sign in or out at the route's own endpoint, e.g. `/admin/login`. Host-only
+cookies use `Path=/` as required by `__Host-`; child routes use separate cookie
+names and signing scopes. A valid password session can follow the browser
+between networks. Cloudflare still requires its own session on the public
+listener. Local sign-out clears only that route's password session.
+
+To check the split, use a fresh browser session on each network. Navigate
+directly to the original hostname after switching, rather than refreshing a
+Cloudflare login URL. Check the browser's DNS provider and cached connections
+if it still uses the previous route. Direct LAN access to the private listener
+must stay denied. Use the shared-password staging build on both listeners for
+`both`; the Cloudflare-only staging build below has no local sign-out form.
 
 ## Shared-password nginx wiring
 
@@ -74,21 +135,30 @@ waitress-serve --listen=127.0.0.1:8081 --call access_gateway.wsgi:from_env
 The gateway trusts the socket peer, not `X-Forwarded-For`. Do not publish the
 gateway port or enable WSGI proxy-header overrides that replace that peer.
 
-- Reserve `/login` for the gateway on each protected HTTPS host.
+For network-isolated Waitress, use `ACCESS_TRUSTED_PROXIES=unix` alone,
+`--unix-socket=/run/password-auth/gateway.sock --unix-socket-perms=660`
+instead of `--listen`, and `server unix:/run/password-auth/gateway.sock;`
+in the `access_gateway` upstream. Waitress identifies Unix peers as `localhost`.
+Restrict the parent to the gateway owner and a dedicated nginx group (`0710`).
+Mount it read-only in the two nginx containers and keep it separate from
+cloudflared's socket. The connector must never mount the gateway socket.
+
+- Reserve `/login` and each route's `<prefix>/login` for the gateway.
   Protect every other app route with an internal `GET /_access/verify`
   subrequest carrying the browser cookie but no body. Do not expose verification
   directly or cache its response. A `204` allows; a `401` means no valid session.
   The example redirects document GETs to login with a safely encoded return
-  path, except `/api` and `/api/` routes. Other unauthenticated requests get
+  path, except for paths with an `api` segment. Other unauthenticated requests get
   `401`. Clients without browser fetch metadata can visit `/login`
   directly. Unexpected gateway failures deny access with an error.
 - The snippets set trusted gateway headers and disable shared caching on the
-  protected host. They send no browser cookies to the app backend by default.
-  If an app needs its own cookies, explicitly allowlist those names in its
-  private config; never forward the gateway session or CSRF cookie or log it.
+  protected host. The app receives an allowlist of request headers that excludes
+  cookies, authorization and Access identity headers. nginx also drops the app's
+  `Set-Cookie` responses. Apps needing their own cookies require explicit rules
+  in both directions. Keep gateway and Cloudflare credentials out of the app and logs.
 - A login accepts at most five attempts per app and client in a fixed minute.
   Sessions are scoped to an exact hostname, so aliases sign in separately.
-  To sign out, submit a same-origin HTML form to `/login` with `method="post"`
+  To sign out, submit a same-origin HTML form to the route's login URL with `method="post"`
   and `intent=sign-out`. The gateway requires the exact HTTPS `Origin`, clears
   the browser cookie and redirects to sign-in. It does not revoke a copied
   session. Use `Referrer-Policy: strict-origin` on the form's page so browsers
@@ -205,9 +275,9 @@ follow the signing-key rotation requirement above.
 
 ## Native Cloudflare Access: synthetic gallery (Slice 4)
 
-**Configuration and offline tests only; no live rollout.** These examples describe
-one opt-in whole-host app, `gallery.example.test`, not a wildcard, path exception
-or public website change:
+**Standalone Access-only example.** This synthetic configuration serves one
+whole-host app, `gallery.example.test`. For the staged combination of Cloudflare
+Access and a local password, use [network and path routing](#choosing-access-by-network-and-path).
 
 ```text
 Browser -> Cloudflare Access (named email Allow policy, one-time PIN, sessions)
@@ -222,6 +292,12 @@ SQLite database, policy-write API token, custom JWT verifier or second login.
 App routes with those names, if any, are ordinary protected backend routes; the
 native example adds no local login endpoints. Shared-password wiring above is
 unchanged and is not included in this standalone native instance.
+
+For a matching signed-in staging page, run `npm run build:staging:cloudflare`
+from the repository root. Serve only `access-gateway/staging/cloudflare/dist/`
+from the private backend. The page shares the password fixture's Astro layout
+but omits the password login and sign-out form. Keep `/login-assets/` behind
+Access along with `/`; do not include the password site's anonymous asset rule.
 
 ### Operator plan (only enact in a separately approved pilot)
 
@@ -294,7 +370,7 @@ proxies, published container ports or public static/content routes. The example'
 local processes. Where local workloads are untrusted, use dedicated network
 isolation/firewalling so only this private nginx can reach the app. No alternative
 hostname, tunnel rule, DSM route or direct-origin listener may expose it without
-equivalent protection. This PR changes no NAS, DNS, live tunnel or running service.
+equivalent protection.
 
 The request-header **allowlist** deliberately drops all cookies (including
 `CF_Authorization`), Authorization, Access JWTs, identity headers, client IP and
