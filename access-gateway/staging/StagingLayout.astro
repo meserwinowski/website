@@ -1,0 +1,15 @@
+---
+import Layout from '../login-ui/Layout.astro';
+
+interface Props {
+  title: string;
+  signingIn?: boolean;
+}
+
+const { title, signingIn = false } = Astro.props;
+---
+
+<Layout title={title} signingIn={signingIn}>
+  <span slot="eyebrow">Access staging</span>
+  <slot />
+</Layout>

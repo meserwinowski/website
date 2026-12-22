@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "app_id": "family-game",
+      "hostname": "game.example.test",
+      "aliases": ["games.example.test"],
+      "upstream_ref": "family-game-service",
+      "auth": {
+        "mode": "shared-password",
+        "password_hash_ref": "family-game-password-hash",
+        "session_key_ref": "family-game-session-key"
+      }
+    },
+    {
+      "app_id": "family-gallery",
+      "hostname": "gallery.example.test",
+      "upstream_ref": "family-gallery-service",
+      "auth": {
+        "mode": "cloudflare-invite",
+        "account_id": "example-account",
+        "application_id": "example-gallery-application",
+        "policy_id": "example-gallery-policy",
+        "api_token_ref": "family-gallery-enrollment-token"
+      }
+    }
+  ]
+}

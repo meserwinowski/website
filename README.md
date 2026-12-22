@@ -4,15 +4,17 @@
 
 A personal portfolio and posts site built with [Astro](https://astro.build/) and [Tailwind CSS v4](https://tailwindcss.com/), served via nginx on a Synology NAS. Templates and synthetic fixtures remain public; authored content and images live in a separate private publishing repository.
 
+The [access gateway](access-gateway/README.md) has separate staging builds and
+operator-managed routes. Publishing the portfolio leaves those routes unchanged.
+
 ## Build & Deployment
 
 ### Prerequisites
 
 - Node.js 22.18+ (with npm; the shared content pipeline uses native TypeScript support)
 - Windows PowerShell 5.1+ on Windows, or Bash on macOS/Linux, for local helper scripts
-- Existing SSH access as `copilot` (configured in `deploy.env`), a verified host key,
-  and passwordless sudo for local rsync, stat, mkdir and the installed NAS dispatcher
-- `rsync` and `ssh` on `PATH` for local deploys
+- Emergency local publishing only: `rsync` and `ssh` on `PATH`, a verified NAS host
+  key and an existing SSH account that owns the site files
 
 ### Development
 
@@ -34,27 +36,42 @@ or production inputs with `npm run sync` (local vault) / `npm run content:assemb
 
 ### Deploy
 
+**Use [GitHub Actions](#continuous-deployment-cicd) for normal releases.** A push
+to public `main` requests the private publisher after both CI jobs pass.
+Qualifying private content pushes use that same publisher. The hosted workflow
+publishes `dist/` only. Staging access controls are managed separately.
+
+#### Emergency local fallback
+
+Use this only for an explicitly requested direct publish, such as during a
+GitHub outage or when applying `nginx/default.conf`. It publishes the local
+checkout and vault export to production, outside the hosted concurrency lock.
+Confirm the hosted publisher is idle and review the `--delete` target first.
+
 ```bash
-npm run deploy  # Syncs content, builds, tests, and deploys to the NAS
+npm run deploy  # Sync, build, test, mirror the site and update nginx locally
 ```
 
 This runs `scripts/run-local-script.mjs`, which dispatches to PowerShell on
 Windows (`deploy.ps1`) or Bash on macOS/Linux (`deploy.sh`). Both scripts:
-1. Verify noninteractive SSH/sudo access before syncing or building
+1. Check noninteractive SSH, rsync, the installed dispatcher and site directory ownership
 2. Export Obsidian content to the private publishing checkout and assemble ignored production inputs
 3. Run `npm test` (Astro build, then Vitest); a failure blocks deployment
-4. Upload `dist/` to a private temporary directory as `copilot`, then mirror it locally on
-   the NAS to `DEPLOY_TARGET` with `sudo -n rsync --delete`, preserving the target's owner/group
-5. Stage and copy nginx config with sudo, validate it and reload the existing container through
-   `/volume1/docker_commands/nas-docker.sh`
+4. Upload `dist/` to a private temporary directory, then mirror it on the NAS with
+   `rsync --delete` as the site owner, ignoring the sender's owner and group
+5. Update the existing `nginx/default.conf` in place as the same owner, then validate
+   and reload `webserver` through the installed NAS dispatcher
 
-Set `NAS_USER=copilot` in the git-ignored `deploy.env`; the example uses this account.
-SSH uses batch mode and strict host-key checking, and every sudo call uses `-n`, so missing
-access fails instead of prompting. Staging permissions are explicitly set and checked as
-`0700` because Synology's inherited ACLs can override `mktemp`/`umask`. Staging avoids DSM's
-disabled-root-account restriction on rsync server mode; no accounts or rsync services need
-enabling. Temporary uploads are
-cleaned up after success or failure. Remote paths must be non-root absolute paths containing
+Set `NAS_USER` in the git-ignored `deploy.env` to the existing NAS owner account.
+Its user and primary group must match the writable `DEPLOY_TARGET` directory.
+It also needs a writable home and ownership and write access to the mounted
+`NGINX_DIR/default.conf`. Only the nginx checks and reload use `sudo -n` through
+`/volume1/docker_commands/nas-docker.sh`. The hosted publisher keeps its own
+restricted SSH key. SSH uses batch mode and strict host-key checking.
+
+Staging permissions are explicitly set and checked as `0700` because Synology's
+inherited ACLs can override `mktemp`/`umask`. Temporary uploads are cleaned up
+after success or failure. Remote paths must be non-root absolute paths containing
 only letters, digits, dot, underscore, slash or hyphen, without `.` or `..` path segments.
 The local `nasctl` launcher and `NASCTL_PATH` are no longer used. nginx config/reload failures
 remain warnings after the site files have been published; inspect them rather than assuming
@@ -250,7 +267,7 @@ single-file bind mount keeps seeing the updated inode.
 external NAS toolkit, not in this repo. If the mount needs adding or changing, rebuild
 the project through Synology Container Manager so DSM retains project ownership.
 
-After that, routine deploys reload nginx in place — no recreate needed.
+The local fallback reloads nginx in place. Hosted releases leave its configuration unchanged.
 
 Cloudflare also fronts the live site. It can add bot-defense markup, upgrade same-site
 HTTP links to HTTPS, and prepend a managed policy to `robots.txt` while preserving the
@@ -287,9 +304,11 @@ invoke the local `nasctl` launcher, which can synchronize unrelated maintenance 
 For example, validate the running container's config without deploying or reloading:
 
 ```bash
+# Use the local owner's SSH settings to check the live config without reloading.
+. ./deploy.env
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
-  -o RemoteCommand=none -o RequestTTY=no copilot@mainecoon \
-  'sudo -n /volume1/docker_commands/nas-docker.sh ctl webserver_nginx exec nginx -t'
+  -o RemoteCommand=none -o RequestTTY=no "$NAS_USER@$NAS_HOST" \
+  'sudo -n /volume1/docker_commands/nas-docker.sh ctl webserver exec nginx -t'
 ```
 
 The scripts neither install the dispatcher nor change SSH keys, sudoers or container

@@ -9,6 +9,13 @@
 
 import { siteData } from '../lib/siteData';
 
+interface Props {
+  publicSite?: string;
+  feedLinkOnly?: boolean;
+}
+
+const { publicSite = '', feedLinkOnly = false } = Astro.props;
+
 // Current year for the copyright line. This is evaluated once per build.
 const year = new Date().getFullYear();
 
@@ -26,25 +33,31 @@ const buildDateISO = buildDate.toISOString().split('T')[0];
   <div class="mx-auto max-w-[var(--width-prose)] space-y-8 px-6 text-sm text-[var(--color-muted)]">
     <section id="subscribe" class="scroll-mt-8 space-y-3 text-center" aria-labelledby="subscribe-title">
       <h2 id="subscribe-title" class="text-xl font-semibold text-[var(--color-text)]">Subscribe</h2>
-      <p>Enter your email to open the RSS feed in your browser or feed reader.</p>
-      <form action="/rss.xml" method="get" class="mx-auto flex max-w-lg flex-col gap-3 sm:flex-row">
-        <label for="subscribe-email" class="sr-only">Email address</label>
-        <input
-          id="subscribe-email"
-          type="email"
-          required
-          autocomplete="email"
-          placeholder="you@example.com"
-          class="min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none"
-        />
-        <button
-          type="submit"
-          class="rounded-md bg-[var(--color-accent)] px-4 py-2 font-semibold text-[var(--color-bg)] hover:bg-[var(--color-accent-hover)]"
-        >
-          Subscribe
-        </button>
-      </form>
-      <p class="text-xs">Email delivery is coming later. Your address is not collected or sent anywhere.</p>
+      {feedLinkOnly ? (
+        <p><a href={`${publicSite}/rss.xml`}>Open the RSS feed</a></p>
+      ) : (
+        <>
+          <p>Enter your email to open the RSS feed in your browser or feed reader.</p>
+          <form action={`${publicSite}/rss.xml`} method="get" class="mx-auto flex max-w-lg flex-col gap-3 sm:flex-row">
+            <label for="subscribe-email" class="sr-only">Email address</label>
+            <input
+              id="subscribe-email"
+              type="email"
+              required
+              autocomplete="email"
+              placeholder="you@example.com"
+              class="min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              class="rounded-md bg-[var(--color-accent)] px-4 py-2 font-semibold text-[var(--color-bg)] hover:bg-[var(--color-accent-hover)]"
+            >
+              Subscribe
+            </button>
+          </form>
+          <p class="text-xs">Email delivery is coming later. Your address is not collected or sent anywhere.</p>
+        </>
+      )}
     </section>
 
     <div class="text-center">

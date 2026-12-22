@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Build and deploy the website to the Synology NAS.
+    Emergency local fallback for the hosted publisher.
 .DESCRIPTION
     Syncs vault content, builds and tests the Astro site, rsyncs dist/ to the NAS over SSH
     on the private Tailscale tailnet, pushes the nginx config, and reloads the
@@ -55,9 +55,9 @@ foreach ($tool in 'rsync', 'ssh', 'npm') {
     }
 }
 
-Write-Host 'Checking noninteractive NAS access...' -ForegroundColor Cyan
-ssh @SshOpts $Remote "sudo -n rsync --version >/dev/null && sudo -n test -x '$Dispatcher'"
-if ($LASTEXITCODE -ne 0) { throw "NAS preflight failed (exit $LASTEXITCODE)" }
+Write-Host 'Checking NAS access and site ownership...' -ForegroundColor Cyan
+ssh @SshOpts $Remote "rsync --version >/dev/null && test -x '$Dispatcher' && test -d '$DeployTarget' && test -w '$DeployTarget' && test -O '$DeployTarget' && test -G '$DeployTarget'"
+if ($LASTEXITCODE -ne 0) { throw "NAS preflight failed: check SSH, rsync, dispatcher and site owner/group permissions (exit $LASTEXITCODE)" }
 
 # --- Sync content from Obsidian vault ---
 # Phase 1: sync content before building, so dist/ includes the latest vault
@@ -73,9 +73,7 @@ Write-Host 'Building and testing site...' -ForegroundColor Cyan
 npm test
 if ($LASTEXITCODE -ne 0) { throw "Build/test gate failed (exit $LASTEXITCODE)" }
 
-# DSM rejects root rsync server sessions. Upload as copilot, then use sudo only
-# for a local copy on the NAS, preserving the destination owner's UID/GID.
-# Synology's inherited ACLs can override mktemp/umask permissions.
+# Finish the upload before touching the live site. DSM ACLs can override umask.
 # Stdin preserves shell quotes; the remote shell strips Windows CRLF line endings.
 $StageCommand = 'stage=$(umask 077; mktemp -d "$HOME/website-deploy.XXXXXXXX") && chmod 0700 "$stage" && test "$(stat -c %a "$stage")" = 700 && printf "%s\n" "$stage"'
 $StageOutput = @($StageCommand | ssh @SshOpts $Remote $RemoteShell)
@@ -90,7 +88,7 @@ try {
     rsync -avz --exclude='.DS_Store' -e $RsyncSsh $SourceDir "${Remote}:${StagingDir}/dist/"
     if ($LASTEXITCODE -ne 0) { throw "rsync upload failed (exit $LASTEXITCODE)" }
 
-    $PublishSite = 'owner=$(sudo -n stat -c ''%u:%g'' ''{0}'') && sudo -n rsync -a --delete --exclude=''.DS_Store'' --chown="$owner" -- ''{1}/dist/'' ''{0}/''' -f $DeployTarget, $StagingDir
+    $PublishSite = "rsync -a --delete --no-owner --no-group --exclude='.DS_Store' -- '$StagingDir/dist/' '$DeployTarget/'"
     $PublishSite | ssh @SshOpts $Remote $RemoteShell
     if ($LASTEXITCODE -ne 0) { throw "rsync publish failed (exit $LASTEXITCODE)" }
 
@@ -102,14 +100,14 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Config upload failed (exit $LASTEXITCODE)" }
 
         # Preserve the inode of the single-file nginx bind mount.
-        $PublishConfig = 'sudo -n mkdir -p ''{0}'' && owner=$(sudo -n stat -c ''%u:%g'' ''{0}'') && sudo -n rsync -a --inplace --chown="$owner" -- ''{1}/default.conf'' ''{0}/default.conf''' -f $NginxDir, $StagingDir
+        $PublishConfig = "test -f '$NginxDir/default.conf' && test -O '$NginxDir/default.conf' && test -w '$NginxDir/default.conf' && rsync -a --inplace --no-owner --no-group -- '$StagingDir/default.conf' '$NginxDir/default.conf'"
         $PublishConfig | ssh @SshOpts $Remote $RemoteShell
         if ($LASTEXITCODE -ne 0) { throw "Config sync failed (exit $LASTEXITCODE)" }
 
-        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver_nginx exec nginx -t"
+        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver exec nginx -t"
         if ($LASTEXITCODE -ne 0) { throw "nginx validation failed (exit $LASTEXITCODE)" }
 
-        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver_nginx exec nginx -s reload"
+        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver exec nginx -s reload"
         if ($LASTEXITCODE -ne 0) { throw "nginx reload failed (exit $LASTEXITCODE)" }
         Write-Host 'nginx config reloaded.' -ForegroundColor Green
     } catch {

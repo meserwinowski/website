@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "app_id": "family-game",
+      "hostname": "game.example.test",
+      "upstream_ref": "family-game-service",
+      "path": "/",
+      "enabled": false,
+      "access": {
+        "tailscale": "password",
+        "internet": "both",
+        "cloudflare_profile": "family"
+      },
+      "auth": {
+        "mode": "shared-password",
+        "password_hash_ref": "family-game-password-hash",
+        "session_key_ref": "family-game-session-key"
+      }
+    },
+    {
+      "app_id": "game-admin",
+      "hostname": "game.example.test",
+      "upstream_ref": "family-game-service",
+      "path": "/admin",
+      "enabled": false,
+      "access": {
+        "tailscale": "password",
+        "internet": "blocked"
+      },
+      "auth": {
+        "mode": "shared-password",
+        "password_hash_ref": "admin-password-hash",
+        "session_key_ref": "admin-session-key"
+      }
+    },
+    {
+      "app_id": "game-members",
+      "hostname": "game.example.test",
+      "upstream_ref": "family-game-service",
+      "path": "/members",
+      "enabled": false,
+      "access": {
+        "tailscale": "password",
+        "internet": "cloudflare",
+        "cloudflare_profile": "members"
+      },
+      "auth": {
+        "mode": "shared-password",
+        "password_hash_ref": "members-password-hash",
+        "session_key_ref": "members-session-key"
+      }
+    }
+  ]
+}
