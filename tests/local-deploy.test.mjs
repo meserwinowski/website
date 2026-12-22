@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const stagingDir = '/var/services/homes/copilot/website-deploy.A1b2C3d4';
+const stagingDir = '/var/services/homes/agent/website-deploy.A1b2C3d4';
 const powershell = process.env.PWSH_BINARY || 'pwsh';
 const powershellAvailable = process.platform !== 'win32' && spawnSync(
   powershell, ['-NoLogo', '-NoProfile', '-Command', 'exit 0'],
@@ -25,7 +25,7 @@ function runDeploy({
     copyFileSync(new URL('../scripts/deploy.ps1', import.meta.url), join(dir, 'scripts/deploy.ps1'));
     copyFileSync(new URL('../scripts/load-deploy-env.ps1', import.meta.url), join(dir, 'scripts/load-deploy-env.ps1'));
     writeFileSync(join(dir, 'deploy.env'), [
-      'NAS_USER=copilot',
+      'NAS_USER=agent',
       'NAS_HOST=mainecoon',
       `DEPLOY_TARGET=${deployTarget}`,
       'NGINX_DIR=/volume1/docker/webserver/nginx',
@@ -114,7 +114,7 @@ for (const { name, mode, available } of [
 ]) {
   describe.skipIf(!available)(`local ${name} deployment`, { timeout: 15_000 }, () => {
     const deploy = options => runDeploy({ ...options, mode });
-    it('gates publishing, uses copilot/sudo, and reloads only through the installed dispatcher', () => {
+    it('gates publishing, uses the configured NAS user and sudo, and reloads only through the installed dispatcher', () => {
       const result = deploy();
       expect(result.status, result.stderr).toBe(0);
       expect(result.steps).toEqual([
@@ -125,11 +125,11 @@ for (const { name, mode, available } of [
       for (const call of result.calls.filter(call => call.tool === 'ssh')) {
         expect(call.args).toEqual(expect.arrayContaining([
           'BatchMode=yes', 'StrictHostKeyChecking=yes', 'ConnectTimeout=10',
-          'RemoteCommand=none', 'RequestTTY=no', 'copilot@mainecoon',
+          'RemoteCommand=none', 'RequestTTY=no', 'agent@mainecoon',
         ]));
       }
       for (const call of result.calls.filter(call => call.tool === 'rsync')) {
-        expect(call.args.at(-1)).toContain(`copilot@mainecoon:${stagingDir}/`);
+        expect(call.args.at(-1)).toContain(`agent@mainecoon:${stagingDir}/`);
         expect(call.args.join(' ')).not.toContain('--rsync-path');
         expect(call.args[call.args.indexOf('-e') + 1]).toContain('StrictHostKeyChecking=yes');
         expect(call.args[call.args.indexOf('-e') + 1]).toContain('BatchMode=yes');
@@ -152,7 +152,7 @@ for (const { name, mode, available } of [
       }
       for (const step of ['validate', 'reload']) {
         expect(result.calls.find(call => call.step === step).args.at(-1))
-          .toContain('/volume1/docker_commands/nas-docker.sh ctl webserver_nginx exec nginx');
+          .toContain('/volume1/docker_commands/nas-docker.sh ctl webserver exec nginx');
       }
     });
 

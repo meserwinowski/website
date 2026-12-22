@@ -69,7 +69,7 @@ npm run verify:production
 echo "🔨 Building and testing site..."
 npm test
 
-# DSM rejects root rsync server sessions. Upload as copilot, then use sudo only
+# DSM rejects root rsync server sessions. Upload as NAS_USER, then use sudo only
 # for a local copy on the NAS, preserving the destination owner's UID/GID.
 # Synology's inherited ACLs can override mktemp/umask permissions.
 STAGING_DIR=$(ssh "${SSH_OPTS[@]}" "$REMOTE" 'stage=$(umask 077; mktemp -d "$HOME/website-deploy.XXXXXXXX") && chmod 0700 "$stage" && test "$(stat -c %a "$stage")" = 700 && printf "%s\n" "$stage"')
@@ -100,8 +100,8 @@ echo "🛡️  Syncing nginx config..."
 if rsync -avz -e "$RSYNC_SSH" ./nginx/default.conf "$REMOTE:$STAGING_DIR/default.conf" \
   && ssh "${SSH_OPTS[@]}" "$REMOTE" \
     "sudo -n mkdir -p '$NGINX_DIR' && owner=\$(sudo -n stat -c '%u:%g' '$NGINX_DIR') && sudo -n rsync -a --inplace --chown=\"\$owner\" -- '$STAGING_DIR/default.conf' '$NGINX_DIR/default.conf'"; then
-  if ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver_nginx exec nginx -t" \
-    && ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver_nginx exec nginx -s reload"; then
+  if ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver exec nginx -t" \
+    && ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver exec nginx -s reload"; then
     echo "✅ nginx config reloaded."
   else
     echo "⚠️  nginx validation/reload failed; site files were deployed. Check the config and DSM-managed mounts."

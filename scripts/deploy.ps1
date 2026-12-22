@@ -73,7 +73,7 @@ Write-Host 'Building and testing site...' -ForegroundColor Cyan
 npm test
 if ($LASTEXITCODE -ne 0) { throw "Build/test gate failed (exit $LASTEXITCODE)" }
 
-# DSM rejects root rsync server sessions. Upload as copilot, then use sudo only
+# DSM rejects root rsync server sessions. Upload as NAS_USER, then use sudo only
 # for a local copy on the NAS, preserving the destination owner's UID/GID.
 # Synology's inherited ACLs can override mktemp/umask permissions.
 # Stdin preserves shell quotes; the remote shell strips Windows CRLF line endings.
@@ -106,10 +106,10 @@ try {
         $PublishConfig | ssh @SshOpts $Remote $RemoteShell
         if ($LASTEXITCODE -ne 0) { throw "Config sync failed (exit $LASTEXITCODE)" }
 
-        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver_nginx exec nginx -t"
+        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver exec nginx -t"
         if ($LASTEXITCODE -ne 0) { throw "nginx validation failed (exit $LASTEXITCODE)" }
 
-        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver_nginx exec nginx -s reload"
+        ssh @SshOpts $Remote "sudo -n $Dispatcher ctl webserver exec nginx -s reload"
         if ($LASTEXITCODE -ne 0) { throw "nginx reload failed (exit $LASTEXITCODE)" }
         Write-Host 'nginx config reloaded.' -ForegroundColor Green
     } catch {

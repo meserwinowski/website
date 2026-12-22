@@ -50,7 +50,7 @@ Ship the Astro site to production (nginx in Docker on the Synology NAS). The dep
 
 ## Notes
 
-- Local deployment uses `NAS_USER=copilot` and `sudo -n`; it never installs keys or changes sudoers. SSH retains strict host-key verification.
+- Local deployment uses `NAS_USER=agent` and `sudo -n`; it never installs keys or changes sudoers. SSH retains strict host-key verification.
 - This repo ships only `dist/` + `nginx/default.conf`; both scripts validate/reload nginx through the installed `/volume1/docker_commands/nas-docker.sh` over SSH, never the syncing local `nasctl` launcher. Config transfer uses `--inplace` to preserve the bind-mounted file's inode.
 - The `webserver` container is DSM-owned. Image upgrades, recreation and mount changes must go through Synology Container Manager; do not run Docker/Compose recreation here.
 - Tailwind is wired through `@tailwindcss/vite` (v4). Do not add `@astrojs/tailwind`.

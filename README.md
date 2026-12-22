@@ -13,7 +13,7 @@ operator-managed routes. Publishing the portfolio leaves those routes unchanged.
 
 - Node.js 22.18+ (with npm; the shared content pipeline uses native TypeScript support)
 - Windows PowerShell 5.1+ on Windows, or Bash on macOS/Linux, for local helper scripts
-- Existing SSH access as `copilot` (configured in `deploy.env`), a verified host key,
+- Existing SSH access as `agent` (configured in `deploy.env`), a verified host key,
   and passwordless sudo for local rsync, stat, mkdir and the installed NAS dispatcher
 - `rsync` and `ssh` on `PATH` for local deploys
 
@@ -46,12 +46,13 @@ Windows (`deploy.ps1`) or Bash on macOS/Linux (`deploy.sh`). Both scripts:
 1. Verify noninteractive SSH/sudo access before syncing or building
 2. Export Obsidian content to the private publishing checkout and assemble ignored production inputs
 3. Run `npm test` (Astro build, then Vitest); a failure blocks deployment
-4. Upload `dist/` to a private temporary directory as `copilot`, then mirror it locally on
+4. Upload `dist/` to a private temporary directory as `NAS_USER`, then mirror it locally on
    the NAS to `DEPLOY_TARGET` with `sudo -n rsync --delete`, preserving the target's owner/group
 5. Stage and copy nginx config with sudo, validate it and reload the existing container through
    `/volume1/docker_commands/nas-docker.sh`
 
-Set `NAS_USER=copilot` in the git-ignored `deploy.env`; the example uses this account.
+Set `NAS_USER=agent` in the git-ignored `deploy.env` for local deployment.
+The private GitHub Actions publisher uses its own restricted SSH credentials.
 SSH uses batch mode and strict host-key checking, and every sudo call uses `-n`, so missing
 access fails instead of prompting. Staging permissions are explicitly set and checked as
 `0700` because Synology's inherited ACLs can override `mktemp`/`umask`. Staging avoids DSM's
@@ -291,8 +292,8 @@ For example, validate the running container's config without deploying or reload
 
 ```bash
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
-  -o RemoteCommand=none -o RequestTTY=no copilot@mainecoon \
-  'sudo -n /volume1/docker_commands/nas-docker.sh ctl webserver_nginx exec nginx -t'
+  -o RemoteCommand=none -o RequestTTY=no agent@mainecoon \
+  'sudo -n /volume1/docker_commands/nas-docker.sh ctl webserver exec nginx -t'
 ```
 
 The scripts neither install the dispatcher nor change SSH keys, sudoers or container
