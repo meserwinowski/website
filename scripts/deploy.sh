@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# deploy.sh — Publish the static site to the Synology NAS.
+# deploy.sh — Emergency local fallback for the hosted publisher.
 #
 # High-level flow:
 #  1. Load local deploy settings.
@@ -55,9 +55,14 @@ for tool in rsync ssh npm; do
   command -v "$tool" >/dev/null || { echo "$tool is required on PATH." >&2; exit 1; }
 done
 
-echo "Checking noninteractive NAS access..."
+echo "Checking NAS access and site ownership..."
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "sudo -n rsync --version >/dev/null && sudo -n test -x '$DISPATCHER'"
+  "rsync --version >/dev/null && test -x '$DISPATCHER' &&
+   test -d '$DEPLOY_TARGET' && test -w '$DEPLOY_TARGET' &&
+   test -O '$DEPLOY_TARGET' && test -G '$DEPLOY_TARGET'" || {
+  echo "NAS preflight failed: check SSH, rsync, dispatcher and site owner/group permissions." >&2
+  exit 1
+}
 
 # Phase 1: sync content from the Obsidian vault before building, so dist/
 # includes the latest committed/generated markdown and assets.
@@ -69,9 +74,7 @@ npm run verify:production
 echo "🔨 Building and testing site..."
 npm test
 
-# DSM rejects root rsync server sessions. Upload as NAS_USER, then use sudo only
-# for a local copy on the NAS, preserving the destination owner's UID/GID.
-# Synology's inherited ACLs can override mktemp/umask permissions.
+# Finish the upload before touching the live site. DSM ACLs can override umask.
 STAGING_DIR=$(ssh "${SSH_OPTS[@]}" "$REMOTE" 'stage=$(umask 077; mktemp -d "$HOME/website-deploy.XXXXXXXX") && chmod 0700 "$stage" && test "$(stat -c %a "$stage")" = 700 && printf "%s\n" "$stage"')
 if [[ ! "$STAGING_DIR" =~ ^/[A-Za-z0-9_./-]+/website-deploy\.[A-Za-z0-9]{8}$ || "$STAGING_DIR" =~ (^|/)\.\.?(/|$) ]]; then
   echo "NAS returned an invalid staging directory; refusing transfer or cleanup." >&2
@@ -90,7 +93,7 @@ rsync -avz \
   -e "$RSYNC_SSH" \
   "$SOURCE_DIR" "$REMOTE:$STAGING_DIR/dist/"
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "owner=\$(sudo -n stat -c '%u:%g' '$DEPLOY_TARGET') && sudo -n rsync -a --delete --exclude='.DS_Store' --chown=\"\$owner\" -- '$STAGING_DIR/dist/' '$DEPLOY_TARGET/'"
+  "rsync -a --delete --no-owner --no-group --exclude='.DS_Store' -- '$STAGING_DIR/dist/' '$DEPLOY_TARGET/'"
 
 # Use the installed dispatcher, not the local nasctl launcher (which syncs
 # unrelated maintenance files). Container replacement remains DSM-owned.
@@ -99,7 +102,8 @@ echo "🛡️  Syncing nginx config..."
 # --inplace preserves the inode of the single-file nginx bind mount.
 if rsync -avz -e "$RSYNC_SSH" ./nginx/default.conf "$REMOTE:$STAGING_DIR/default.conf" \
   && ssh "${SSH_OPTS[@]}" "$REMOTE" \
-    "sudo -n mkdir -p '$NGINX_DIR' && owner=\$(sudo -n stat -c '%u:%g' '$NGINX_DIR') && sudo -n rsync -a --inplace --chown=\"\$owner\" -- '$STAGING_DIR/default.conf' '$NGINX_DIR/default.conf'"; then
+    "test -f '$NGINX_DIR/default.conf' && test -O '$NGINX_DIR/default.conf' && test -w '$NGINX_DIR/default.conf' &&
+     rsync -a --inplace --no-owner --no-group -- '$STAGING_DIR/default.conf' '$NGINX_DIR/default.conf'"; then
   if ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver exec nginx -t" \
     && ssh "${SSH_OPTS[@]}" "$REMOTE" "sudo -n $DISPATCHER ctl webserver exec nginx -s reload"; then
     echo "✅ nginx config reloaded."

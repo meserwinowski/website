@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const stagingDir = '/var/services/homes/agent/website-deploy.A1b2C3d4';
+const stagingDir = '/var/services/homes/site-owner/website-deploy.A1b2C3d4';
 const powershell = process.env.PWSH_BINARY || 'pwsh';
 const powershellAvailable = process.platform !== 'win32' && spawnSync(
   powershell, ['-NoLogo', '-NoProfile', '-Command', 'exit 0'],
@@ -25,7 +25,7 @@ function runDeploy({
     copyFileSync(new URL('../scripts/deploy.ps1', import.meta.url), join(dir, 'scripts/deploy.ps1'));
     copyFileSync(new URL('../scripts/load-deploy-env.ps1', import.meta.url), join(dir, 'scripts/load-deploy-env.ps1'));
     writeFileSync(join(dir, 'deploy.env'), [
-      'NAS_USER=agent',
+      'NAS_USER=site-owner',
       'NAS_HOST=mainecoon',
       `DEPLOY_TARGET=${deployTarget}`,
       'NGINX_DIR=/volume1/docker/webserver/nginx',
@@ -114,7 +114,7 @@ for (const { name, mode, available } of [
 ]) {
   describe.skipIf(!available)(`local ${name} deployment`, { timeout: 15_000 }, () => {
     const deploy = options => runDeploy({ ...options, mode });
-    it('gates publishing, uses the configured NAS user and sudo, and reloads only through the installed dispatcher', () => {
+    it('publishes as the configured site owner and uses sudo only for the nginx dispatcher', () => {
       const result = deploy();
       expect(result.status, result.stderr).toBe(0);
       expect(result.steps).toEqual([
@@ -125,22 +125,28 @@ for (const { name, mode, available } of [
       for (const call of result.calls.filter(call => call.tool === 'ssh')) {
         expect(call.args).toEqual(expect.arrayContaining([
           'BatchMode=yes', 'StrictHostKeyChecking=yes', 'ConnectTimeout=10',
-          'RemoteCommand=none', 'RequestTTY=no', 'agent@mainecoon',
+          'RemoteCommand=none', 'RequestTTY=no', 'site-owner@mainecoon',
         ]));
       }
       for (const call of result.calls.filter(call => call.tool === 'rsync')) {
-        expect(call.args.at(-1)).toContain(`agent@mainecoon:${stagingDir}/`);
+        expect(call.args.at(-1)).toContain(`site-owner@mainecoon:${stagingDir}/`);
         expect(call.args.join(' ')).not.toContain('--rsync-path');
         expect(call.args[call.args.indexOf('-e') + 1]).toContain('StrictHostKeyChecking=yes');
         expect(call.args[call.args.indexOf('-e') + 1]).toContain('BatchMode=yes');
       }
+      const preflight = result.calls.find(call => call.step === 'preflight').command;
+      for (const flag of ['-d', '-w', '-O', '-G']) {
+        expect(preflight).toContain(`test ${flag} '/volume1/docker/webserver/dist'`);
+      }
       const site = result.calls.find(call => call.step === 'publish-site').command;
-      expect(site).toContain("sudo -n stat -c '%u:%g' '/volume1/docker/webserver/dist'");
-      expect(site).toContain('sudo -n rsync -a --delete');
-      expect(site).toContain('--chown="$owner"');
+      expect(site).toContain('rsync -a --delete --no-owner --no-group');
+      expect(site).toContain(`-- '${stagingDir}/dist/' '/volume1/docker/webserver/dist/'`);
       const config = result.calls.find(call => call.step === 'publish-config').command;
-      expect(config).toContain('sudo -n rsync -a --inplace');
-      expect(config).toContain('--chown="$owner"');
+      expect(config).toContain("test -O '/volume1/docker/webserver/nginx/default.conf'");
+      expect(config).toContain('rsync -a --inplace --no-owner --no-group');
+      expect(config).toContain(`-- '${stagingDir}/default.conf' '/volume1/docker/webserver/nginx/default.conf'`);
+      expect(result.calls.filter(call => /\bsudo\b/.test(call.command)).map(call => call.step))
+        .toEqual(['validate', 'reload']);
       expect(result.calls.find(call => call.step === 'cleanup').args.at(-1))
         .toBe(`rm -rf -- '${stagingDir}'`);
       expect(result.calls.find(call => call.step === 'stage').command)
@@ -152,7 +158,7 @@ for (const { name, mode, available } of [
       }
       for (const step of ['validate', 'reload']) {
         expect(result.calls.find(call => call.step === step).args.at(-1))
-          .toContain('/volume1/docker_commands/nas-docker.sh ctl webserver exec nginx');
+          .toContain('sudo -n /volume1/docker_commands/nas-docker.sh ctl webserver exec nginx');
       }
     });
 
@@ -171,7 +177,7 @@ for (const { name, mode, available } of [
     });
 
     it.each(['/', '/volume1/../docker', 'relative/dist'])(
-      'rejects unsafe privileged destination %s before contacting the NAS',
+      'rejects unsafe deployment destination %s before contacting the NAS',
       deployTarget => {
         const result = deploy({ deployTarget });
         expect(result.status).not.toBe(0);
