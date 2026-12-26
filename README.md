@@ -61,8 +61,8 @@ The link requires the current editor and relay. It never reopens automatically.
 
 In OpenCode, describe a code change. The agent works on a feature branch,
 checks the diff, commits locally and returns a summary and private preview.
-With the optional Host phone view enabled, read the private summary and
-type `/ship` once in that session. The Host publishes the displayed commit
+In the native website editor, read the private summary and type `/ship`
+once on that same device and in that session. The Host publishes the displayed commit
 as a public draft, checks the Linux and Windows jobs, merges only that head
 on success and follows GitHub Actions through the production receipt.
 Failed checks stop the release. Inspect GitHub before retrying uncertain
@@ -70,8 +70,10 @@ writes. A changed revision needs a new preview and summary.
 
 Use one public text-only commit on current `main` with a public subject
 and a GitHub noreply identity. `/reopen` cannot qualify a new revision.
-All GitHub write access stays outside OpenCode. The editor command alone
-cannot publish. Workflow changes and binary files require a separate handoff.
+All GitHub write access stays outside OpenCode. Only the gateway handles
+the registered, argument-free command; ordinary prompts and agent replies
+are never approvals. Request a fresh `/preview` after ten minutes or when
+changing devices. Workflow changes and binary files require a separate handoff.
 
 ### Build
 
