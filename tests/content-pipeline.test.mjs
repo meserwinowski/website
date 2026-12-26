@@ -31,6 +31,25 @@ function fixture(mode = 'production') {
 }
 
 describe('production content assembly', () => {
+  it('builds previews from real inputs without unlisted pages, draft assets or publishable provenance', () => {
+    const options = fixture();
+    assembleContent({ ...options, mode: 'preview' });
+    const exists = (file) => existsSync(join(options.root, file));
+    expect(exists('src/content/projects/example-project.md')).toBe(true);
+    expect(exists('src/content/pages/about.md')).toBe(true);
+    expect(exists('public/assets/example-project/hero.png')).toBe(true);
+    expect(exists('src/content/projects/private-draft.md')).toBe(false);
+    expect(exists('src/content/projects/archived-project.md')).toBe(false);
+    expect(exists('src/content/pages/archive/example-gift.md')).toBe(false);
+    expect(exists('public/assets/gift')).toBe(false);
+    expect(exists('public/assets/draft-only.svg')).toBe(false);
+    const read = (file) =>
+      JSON.parse(readFileSync(join(options.root, '.site-content', file), 'utf8'));
+    expect(read('site.json').archivePages).toEqual([]);
+    expect(read('provenance.json').mode).toBe('preview');
+    expect(() => assembleContent({ ...fixture('demo'), mode: 'preview' })).toThrow(/demo fallback/);
+  });
+
   it('publishes only eligible content and assets and removes stale outputs', () => {
     const options = fixture();
     mkdirSync(join(options.root, 'public/assets'), { recursive: true });

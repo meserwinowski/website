@@ -270,11 +270,24 @@ export function assembleContent({ source, root = repoRoot, mode = 'production' }
     throw new Error('Content input must be outside the generated website tree.');
   }
   const manifest = JSON.parse(readFileSync(join(input, 'manifest.json'), 'utf8'));
-  if (manifest.version !== 1 || manifest.mode !== mode || !Array.isArray(manifest.documents)) {
+  const preview = mode === 'preview';
+  const expectedMode = preview ? 'production' : mode;
+  if (
+    manifest.version !== 1 ||
+    manifest.mode !== expectedMode ||
+    !Array.isArray(manifest.documents)
+  ) {
     throw new Error(`A valid ${mode} content snapshot is required; demo fallback is disabled.`);
   }
   const site = JSON.parse(readFileSync(join(input, 'site.json'), 'utf8'));
   validateSite(site);
+  if (preview) {
+    const unlisted = new Set(site.archivePages.map((page) => page.entry));
+    site.publishedPages = site.publishedPages.filter(
+      (page) => !unlisted.has(page) && !page.startsWith('archive/')
+    );
+    site.archivePages = [];
+  }
   files(join(input, 'content'));
   files(join(input, 'assets'));
   const documents = [];
@@ -286,7 +299,7 @@ export function assembleContent({ source, root = repoRoot, mode = 'production' }
     const path = safePath(join(input, 'content'), document.path);
     const note = readNote(path);
     const published = document.path.startsWith('projects/')
-      ? isPublicProject(note.data.status) || isArchivedProject(note.data.status)
+      ? isPublicProject(note.data.status) || (!preview && isArchivedProject(note.data.status))
       : document.path.startsWith('pages/') &&
         site.publishedPages.includes(document.path.slice(6, -3));
     if (!published) continue;
@@ -345,6 +358,8 @@ if (main) {
       );
     } else if (command === 'assemble') {
       assembleContent({ source: destination });
+    } else if (command === 'preview') {
+      assembleContent({ source: destination, mode: 'preview' });
     } else if (command === 'demo') {
       assembleContent({ source: join(repoRoot, 'tests/fixtures/site'), mode: 'demo' });
     } else if (command === 'verify-production') {
@@ -352,12 +367,12 @@ if (main) {
         readFileSync(join(repoRoot, '.site-content/provenance.json'), 'utf8')
       );
       if (state.mode !== 'production')
-        throw new Error('Production deployment refuses demo inputs.');
+        throw new Error('Production deployment refuses demo inputs and preview builds.');
       console.log(
         `Production inputs; code ${state.code.sha || 'uncommitted'}${state.code.dirty ? ' (local changes)' : ''}; content ${state.content.sha || 'uncommitted'}${state.content.dirty ? ' (local changes)' : ''}.`
       );
     } else {
-      throw new Error('Expected sync, assemble, demo, or verify-production.');
+      throw new Error('Expected sync, assemble, preview, demo, or verify-production.');
     }
   } catch (error) {
     console.error(`Content preparation failed: ${error.message}`);
