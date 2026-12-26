@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import { dispatchPrivateDeploy } from '../scripts/dispatch-private-deploy.mjs';
@@ -14,12 +16,33 @@ const environment = {
   GH_TOKEN: 'test-only-token',
 };
 
+const dispatched = { ok: true, json: async () => ({ workflow_run_id: 456 }) };
+function publisherJobs(publish = 'success', record = 'success', runId = 456) {
+  const job = {
+    run_id: runId, name: 'build-and-deploy', status: 'completed', conclusion: 'success',
+    steps: [
+      { name: 'Publish through the restricted NAS identity', conclusion: publish },
+      { name: 'Record publication outcome', conclusion: record },
+    ],
+  };
+  return { ok: true, json: async () => ({ total_count: 1, jobs: [job] }) };
+}
+
 describe('private deployment handoff', () => {
   it('pins the tested source and authorizes only the private request', async () => {
     const api = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ sha }) })
-      .mockResolvedValueOnce({ ok: true, status: 200 });
-    expect(await dispatchPrivateDeploy(environment, api)).toBe(true);
+      .mockResolvedValueOnce(dispatched)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ total_count: 0, jobs: [] }) })
+      .mockResolvedValueOnce(publisherJobs());
+    const dir = mkdtempSync(join(tmpdir(), 'website-receipt-'));
+    const output = join(dir, 'output');
+    try {
+      expect(await dispatchPrivateDeploy({ ...environment, GITHUB_OUTPUT: output }, api, vi.fn())).toBe(true);
+      expect(readFileSync(output, 'utf8')).toBe('published=true\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
     expect(api.mock.calls[0][1].headers.Authorization).toBeUndefined();
     const [url, request] = api.mock.calls[1];
     expect(url).toContain('/website-content/actions/workflows/deploy.yml/dispatches');
@@ -28,7 +51,30 @@ describe('private deployment handoff', () => {
       ref: 'main',
       inputs: { trigger_kind: 'public_push', code_sha: sha, source_run_id: '123', source_run_attempt: '2' },
     });
-    expect(api).toHaveBeenCalledTimes(2);
+    expect(api.mock.calls.filter(([, req]) => req.method === 'POST')).toHaveLength(1);
+    for (const [endpoint, options] of api.mock.calls.slice(2)) {
+      expect(endpoint).toBe('https://api.github.com/repos/meserwinowski/website-content/actions/runs/456/jobs');
+      expect(options.headers.Authorization).toBe('Bearer test-only-token');
+    }
+  });
+
+  it.each([['skipped', 'success'], ['success', 'failure']])(
+    'does not equate a green workflow with publication (%s, %s)', async (publish, record) => {
+      const api = vi.fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ sha }) })
+        .mockResolvedValueOnce(dispatched)
+        .mockResolvedValueOnce(publisherJobs(publish, record));
+      await expect(dispatchPrivateDeploy(environment, api)).rejects.toThrow('not confirmed');
+    }
+  );
+
+  it('never credits another run or re-dispatches after losing confirmation', async () => {
+    const api = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ sha }) })
+      .mockResolvedValueOnce(dispatched)
+      .mockResolvedValue(publisherJobs('success', 'success', 999));
+    await expect(dispatchPrivateDeploy(environment, api, vi.fn())).rejects.toThrow('unconfirmed');
+    expect(api.mock.calls.filter(([, req]) => req.method === 'POST')).toHaveLength(1);
   });
 
   it.each([
@@ -70,6 +116,10 @@ describe('private deployment handoff', () => {
     expect(job.if).toContain("github.event_name == 'push'");
     expect(job.if).toContain("github.ref == 'refs/heads/main'");
     expect(job.steps[0].with.ref).toBe('${{ github.sha }}');
+    expect(job.steps.at(-1)).toMatchObject({
+      name: 'Confirm production publication',
+      if: `steps.${job.steps.at(-2).id}.outputs.published == 'true'`,
+    });
     for (const name of ['public-fixture-build', 'windows-content-check']) {
       expect(JSON.stringify(workflow.jobs[name])).not.toContain('secrets.');
     }

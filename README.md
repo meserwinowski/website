@@ -57,6 +57,22 @@ does not fall back to fixtures. An older container may still be serving its
 previous build. Bookmark `https://website.preview.mattserwinowski.com/`.
 The link requires the current editor and relay. It never reopens automatically.
 
+### From a prompt to production
+
+In OpenCode, describe a code change. The agent works on a feature branch,
+checks the diff, commits locally and returns a summary and private preview.
+With the optional Host phone view enabled, read the private summary and
+type `/ship` once in that session. The Host publishes the displayed commit
+as a public draft, checks the Linux and Windows jobs, merges only that head
+on success and follows GitHub Actions through the production receipt.
+Failed checks stop the release. Inspect GitHub before retrying uncertain
+writes. A changed revision needs a new preview and summary.
+
+Use one public text-only commit on current `main` with a public subject
+and a GitHub noreply identity. `/reopen` cannot qualify a new revision.
+All GitHub write access stays outside OpenCode. The editor command alone
+cannot publish. Workflow changes and binary files require a separate handoff.
+
 ### Build
 
 ```bash
@@ -141,8 +157,10 @@ Private GitHub Deployment records retain source SHAs, an export fingerprint,
 and the actual publication result. Duplicate inputs are skipped; failed or
 uncertain inputs are held until inputs change or a manual retry. Superseded
 automatic candidates are skipped before publishing, without canceling an
-active rsync. Dispatch acceptance is not deployment success: inspect the private
-run and release record. Logs and successful artifacts stay private.
+active rsync. The public handoff waits for the exact private run's publish and
+recording steps. A skipped, failed or unconfirmed publication needs operator
+review of the private run and release record. A timeout does not cancel the
+publisher. Logs and successful artifacts stay private.
 
 **Public handoff setup:** securely configure `WEBSITE_CONTENT_DISPATCH_TOKEN`
 in this repository's Actions secrets using an existing appropriately scoped

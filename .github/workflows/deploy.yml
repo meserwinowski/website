@@ -63,6 +63,10 @@ jobs:
         with:
           node-version: 22
       - name: Request the private publisher
+        id: publisher
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_CONTENT_DISPATCH_TOKEN }}
         run: node scripts/dispatch-private-deploy.mjs
+      - name: Confirm production publication
+        if: steps.publisher.outputs.published == 'true'
+        run: echo 'Private publication and receipt confirmed.'
