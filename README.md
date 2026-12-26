@@ -74,9 +74,11 @@ All GitHub write access stays outside OpenCode. Only the gateway handles
 the registered, argument-free command; ordinary prompts and agent replies
 are never approvals. An unchanged review has no time limit. Request a fresh
 `/preview` after a revision, a consumed approval, or a device or launch change.
-The Host checks every path before pushing. Changes outside public source
-and tests, `docs/` and `README.md` (including `access-gateway/`), and binary
-files require a separate handoff.
+Agent-driven and manual previews use the same build result. The Host verifies
+the previewed commit directly and checks every path before pushing. Supported
+paths include public source and tests, `docs/`, `README.md` and the shared
+`access-gateway/login-ui/Layout.astro`. Other access-gateway changes and
+binary files require a separate handoff.
 
 ### Build
 
