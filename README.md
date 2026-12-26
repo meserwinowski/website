@@ -72,8 +72,11 @@ Use one public text-only commit on current `main` with a public subject
 and a GitHub noreply identity. `/reopen` cannot qualify a new revision.
 All GitHub write access stays outside OpenCode. Only the gateway handles
 the registered, argument-free command; ordinary prompts and agent replies
-are never approvals. Request a fresh `/preview` after ten minutes or when
-changing devices. Workflow changes and binary files require a separate handoff.
+are never approvals. An unchanged review has no time limit. Request a fresh
+`/preview` after a revision, a consumed approval, or a device or launch change.
+The Host checks every path before pushing. Changes outside public source
+and tests, `docs/` and `README.md` (including `access-gateway/`), and binary
+files require a separate handoff.
 
 ### Build
 
