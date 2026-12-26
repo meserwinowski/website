@@ -32,8 +32,12 @@ link. Repeat after edits and refresh the tab. This is a static build, without
 hot reload. `npm run preview:sandbox:stop` removes the preview container and
 local image and asks the active relay to close.
 
+If the link closes after maintenance, use `/reopen` (`npm run preview:sandbox:reopen`)
+to reconnect the existing healthy container. It serves the last build without
+fetching content or rebuilding. Use `/preview` for changes or a stopped container.
+
 The Linux guest needs Node.js, npm, Git, Python 3, Bash, curl, `ldd`, GNU
-`install`, Docker Compose and an approved workspace relay. Each invocation
+`install`, Docker Compose and an approved workspace relay. Each `/preview` build
 fetches the two latest `main` tips through that relay. `preview/checkout.py`
 materializes shallow `website` and `website-content` checkouts in a private
 temporary directory. A clean `main` uses the fetched code. A feature branch
@@ -51,8 +55,7 @@ The relay on guest loopback 18181 checks readiness and issues an owner-only
 link. Use the URL printed by the command. A missing source or failed build
 does not fall back to fixtures. An older container may still be serving its
 previous build. Bookmark `https://website.preview.mattserwinowski.com/`.
-The link stays active for the verified editor session. After a stop or
-relaunch, run `/preview` to reopen the same address.
+The link requires the current editor and relay. It never reopens automatically.
 
 ### Build
 
