@@ -1,5 +1,5 @@
 ---
-description: Explain how to ship from the trusted phone session
+description: Owner only - open a public draft and merge the previewed revision if CI passes
 ---
 
-If this reaches the sandbox, no release was authorized. Do not run any publishing commands. Tell the owner to open this conversation in the Host's phone view, request a fresh `/preview`, read the summary and type `/ship` there.
+The Host handles the owner's native `/ship` command before it reaches the sandbox. If you see this prompt, the Host did not handle it. Stop and tell the owner to check the website editor connection and request a fresh `/preview`. Never invoke, simulate, delegate or retry `/ship` or any publishing operation.
