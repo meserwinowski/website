@@ -121,10 +121,10 @@ describe('Navigation', () => {
     }
   });
 
-  it('has a site-wide RSS icon that links to the footer subscription section', () => {
+  it('has a site-wide RSS icon that links directly to the feed', () => {
     for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
       expect(html).toMatch(
-        /<a[^>]*href="#subscribe"[^>]*aria-label="Subscribe via RSS"/,
+        /<a[^>]*href="\/rss\.xml"[^>]*aria-label="Subscribe via RSS"/,
       );
     }
   });
@@ -164,16 +164,13 @@ describe('HTML structure - subpages', () => {
     }
   });
 
-  it('all pages have a non-collecting RSS subscription form', () => {
+  it('all pages omit the footer subscription feature while retaining copyright and build metadata', () => {
     for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
-      expect(html).toMatch(/<section[^>]*id="subscribe"/);
-      expect(html).toMatch(/<form[^>]*action="\/rss\.xml"[^>]*method="get"/);
-      const emailInput = html.match(/<input[^>]*id="subscribe-email"[^>]*>/)?.[0] ?? '';
-      expect(emailInput).toMatch(/type="email"/);
-      expect(emailInput).toMatch(/\srequired(?:\s|>|=)/);
-      expect(emailInput).not.toMatch(/\sname=/);
-      expect(html).toContain('Your address is not collected or sent anywhere.');
-      expect(html).toMatch(/<button[^>]*type="submit"[^>]*>[\s\S]*?Subscribe[\s\S]*?<\/button>/);
+      const footer = html.match(/<footer\b[^>]*>[\s\S]*?<\/footer>/)?.[0] ?? '';
+      expect(footer).not.toMatch(/id="subscribe|<form\b|<input\b|Subscribe/);
+      expect(footer).toContain(htmlEscape(siteData.name));
+      expect(footer).toMatch(/Last updated <time datetime="\d{4}-\d{2}-\d{2}"/);
+      expect(html).not.toContain('href="#subscribe"');
     }
   });
 

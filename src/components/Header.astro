@@ -45,7 +45,7 @@ const normalizedCurrentPath = currentPath === '/' ? '/' : `${currentPath.replace
       </a>
       <SocialLinks />
       <a
-        href="#subscribe"
+        href={`${publicSite}/rss.xml`}
         aria-label="Subscribe via RSS"
         class="text-[var(--color-muted)] hover:text-[var(--color-accent)]"
       >
