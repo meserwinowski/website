@@ -143,13 +143,15 @@ describe('vault publishing export', () => {
     writeFileSync(join(drawings, 'map.excalidraw.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     const text = `${readFileSync(note, 'utf8')}\n\t- list\n![[phone.HEIC|200]]\n![[map.excalidraw]]`;
     writeFileSync(note, text);
-    const run = () => execFileSync(
-      process.execPath,
-      ['scripts/content-pipeline.mjs', 'export', vaultDir, output, drawings],
-      { env: { ...process.env, CONTENT_REPO_DIR: destination }, stdio: 'pipe' }
-    );
+    const run = () =>
+      execFileSync(
+        process.execPath,
+        ['scripts/content-pipeline.mjs', 'export', vaultDir, output, drawings],
+        { env: { ...process.env, CONTENT_REPO_DIR: destination }, stdio: 'pipe' }
+      );
     run();
-    const image = sharp(join(output, 'assets/example-project/phone.webp'));
+    // Keep libvips from holding the fixture open during Windows cleanup.
+    const image = sharp(readFileSync(join(output, 'assets/example-project/phone.webp')));
     const metadata = await image.metadata();
     expect(metadata).toMatchObject({ format: 'webp', width: 48, height: 96 });
     expect(metadata.exif).toBeUndefined();
@@ -159,7 +161,8 @@ describe('vault publishing export', () => {
     expect(pixels.at(-1)).toBeGreaterThan(pixels.at(-3));
     expect(existsSync(join(output, 'assets/example-project/phone.HEIC'))).toBe(false);
     expect(existsSync(join(output, 'assets/example-project/map.svg'))).toBe(true);
-    expect(readFileSync(join(output, 'content/projects/example-project.md'), 'utf8')).toContain('\n  - list');
+    const exported = readFileSync(join(output, 'content/projects/example-project.md'), 'utf8');
+    expect(exported).toContain('\n  - list');
     expect(readFileSync(note, 'utf8')).toBe(text);
     expect(readFileSync(photo).equals(original)).toBe(true);
     expect(existsSync(join(destination, 'manifest.json'))).toBe(false);
