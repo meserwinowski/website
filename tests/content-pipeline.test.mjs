@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -12,6 +13,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
+import sharp from 'sharp';
 import { assembleContent, exportContent } from '../scripts/content-pipeline.mjs';
 
 const temporary = [];
@@ -127,6 +129,52 @@ describe('vault publishing export', () => {
     writeFileSync(join(destination, '.github/keeper'), 'keep');
     return { vaultDir: vault, destination };
   }
+
+  it('exports phone photos and shared drawings without touching the source or configured checkout', async () => {
+    const { vaultDir, destination } = vaultFixture();
+    const drawings = join(dirname(vaultDir), 'drawings');
+    const output = join(dirname(vaultDir), 'output');
+    mkdirSync(drawings);
+    mkdirSync(output);
+    const note = join(vaultDir, 'projects/example-project.md');
+    const photo = join(vaultDir, 'assets/phone.HEIC');
+    const original = readFileSync('tests/fixtures/rotation.heic');
+    writeFileSync(photo, original);
+    writeFileSync(join(drawings, 'map.excalidraw.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const text = `${readFileSync(note, 'utf8')}\n\t- list\n![[phone.HEIC|200]]\n![[map.excalidraw]]`;
+    writeFileSync(note, text);
+    const run = () => execFileSync(
+      process.execPath,
+      ['scripts/content-pipeline.mjs', 'export', vaultDir, output, drawings],
+      { env: { ...process.env, CONTENT_REPO_DIR: destination }, stdio: 'pipe' }
+    );
+    run();
+    const image = sharp(join(output, 'assets/example-project/phone.webp'));
+    const metadata = await image.metadata();
+    expect(metadata).toMatchObject({ format: 'webp', width: 48, height: 96 });
+    expect(metadata.exif).toBeUndefined();
+    expect(metadata.orientation).toBeUndefined();
+    const pixels = await image.removeAlpha().raw().toBuffer();
+    expect(pixels[0]).toBeGreaterThan(pixels[2]);
+    expect(pixels.at(-1)).toBeGreaterThan(pixels.at(-3));
+    expect(existsSync(join(output, 'assets/example-project/phone.HEIC'))).toBe(false);
+    expect(existsSync(join(output, 'assets/example-project/map.svg'))).toBe(true);
+    expect(readFileSync(join(output, 'content/projects/example-project.md'), 'utf8')).toContain('\n  - list');
+    expect(readFileSync(note, 'utf8')).toBe(text);
+    expect(readFileSync(photo).equals(original)).toBe(true);
+    expect(existsSync(join(destination, 'manifest.json'))).toBe(false);
+    expect(() => run()).toThrow(/empty export directory/);
+  });
+
+  it('keeps the prior export intact when a referenced phone image cannot be decoded', async () => {
+    const options = vaultFixture();
+    const note = join(options.vaultDir, 'projects/example-project.md');
+    writeFileSync(note, `${readFileSync(note, 'utf8')}\n![[broken.heif]]`);
+    writeFileSync(join(options.vaultDir, 'assets/broken.heif'), 'invalid');
+    writeFileSync(join(options.destination, 'manifest.json'), 'previous');
+    await expect(exportContent(options)).rejects.toThrow(/conversion failed/);
+    expect(readFileSync(join(options.destination, 'manifest.json'), 'utf8')).toBe('previous');
+  });
 
   it('normalizes lists without changing fenced code or deleting checkout metadata', async () => {
     const options = vaultFixture();

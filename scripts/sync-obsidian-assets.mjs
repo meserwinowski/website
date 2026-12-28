@@ -24,7 +24,7 @@
  *    into a real path so we can derive `scripts/` and the repo root.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ESM does not expose CommonJS's `__dirname`; derive it from the module URL.
@@ -351,20 +351,14 @@ function resolveExcalidrawExport(searchDirs, target, prefix = '') {
   const withoutExtension = target.slice(0, -extname(target).length);
   const base = basename(withoutExtension);
 
-  for (const extension of webImageExtensions) {
-    for (const candidate of [`${withoutExtension}${extension}`, `${target}${extension}`]) {
-      const sourcePath = findVaultFile(searchDirs, candidate);
-
-      if (sourcePath) {
-        return {
-          sourcePath,
-          publicPath: joinAssetPath(prefix, `${base}${extension}`),
-        };
-      }
-    }
-  }
-
-  return null;
+  const candidates = webImageExtensions.flatMap((ext) => [
+    `${withoutExtension}${ext}`,
+    `${target}${ext}`,
+  ]);
+  const sourcePath = findVaultFile(searchDirs, candidates);
+  return sourcePath
+    ? { sourcePath, publicPath: joinAssetPath(prefix, `${base}${extname(sourcePath).toLowerCase()}`) }
+    : null;
 }
 
 /**
@@ -395,24 +389,42 @@ function joinAssetPath(prefix, file) {
 /**
  * Find a vault file by exact relative path, then by basename.
  *
- * The exact lookup preserves foldered embeds. The basename fallback matches
- * Obsidian's common behavior where `![[photo.jpg]]` can resolve from anywhere
- * in the vault. `isPathInside` prevents a crafted target from escaping a search
- * root before `existsSync` checks the filesystem.
+ * Only regular files enumerated under the configured roots are candidates.
+ * Prefer the website images folder over legacy copies under projects and pages.
  */
 function findVaultFile(searchDirs, target) {
-  for (const searchDir of searchDirs) {
-    const exactPath = resolve(searchDir, target);
-
-    if (isPathInside(searchDir, exactPath) && existsSync(exactPath)) {
-      return exactPath;
+  const candidates = Array.isArray(target) ? target : [target];
+  const roots = searchDirs.map((root, i) => {
+    const dir = resolve(root);
+    const files = listFiles(dir);
+    const images = resolve(dir, 'images');
+    const preferred = i === 0 ? files.filter((file) => file.startsWith(images + sep)) : [];
+    return { dir, files, preferred };
+  });
+  for (const { dir, files } of roots) {
+    for (const name of candidates) {
+      const exact = resolve(dir, name);
+      if (files.includes(exact) && isPathInside(dir, exact)) return exact;
     }
   }
-
-  const targetName = basename(target).toLowerCase();
-  return searchDirs
-    .flatMap((searchDir) => listFiles(searchDir))
-    .find((filePath) => basename(filePath).toLowerCase() === targetName) ?? null;
+  for (const { dir, files, preferred } of roots) {
+    for (const group of [preferred, files]) {
+      for (const name of candidates) {
+        const key = basename(name).toLowerCase();
+        const hits = group.filter((file) => basename(file).toLowerCase() === key).sort();
+        if (!hits.length) continue;
+        if (hits.length > 1) {
+          const first = readFileSync(hits[0]);
+          if (hits.slice(1).some((file) => !readFileSync(file).equals(first))) {
+            const choices = hits.map((file) => relative(dir, file).split(sep).join('/'));
+            throw new Error(`Ambiguous image ${key}. Use an explicit path: ${choices.join(', ')}`);
+          }
+        }
+        return hits[0];
+      }
+    }
+  }
+  return null;
 }
 
 /** Default search roots: the vault plus the Excalidraw export folder when known. */

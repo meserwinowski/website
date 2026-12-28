@@ -229,7 +229,7 @@ export async function exportContent({ vaultDir, destination, assetSearchDirs = [
         safePath(assetsDir, name);
         const asset = resolveAssetReference(
           [vault, ...assetSearchDirs],
-          basename(name),
+          name,
           dirname(name) === '.' ? '' : dirname(name)
         );
         if (!asset) throw new Error(`Missing standalone image: ${name}`);
@@ -341,7 +341,21 @@ if (main) {
     const destination = resolve(
       process.env.CONTENT_REPO_DIR || join(repoRoot, '../website-content')
     );
-    if (command === 'sync') {
+    if (command === 'export') {
+      const [vaultDir, output, drawings, ...extra] = process.argv.slice(3);
+      if (!vaultDir || !output || extra.length) {
+        throw new Error('Usage: npm run content:export -- <vault> <empty-output> [drawings]');
+      }
+      if (lstatSync(output).isSymbolicLink() || readdirSync(output).length) {
+        throw new Error('Use a separate empty export directory.');
+      }
+      await exportContent({
+        vaultDir,
+        destination: output,
+        assetSearchDirs: drawings ? [realpathSync(drawings)] : [],
+      });
+      console.log('Private export prepared. No site assembly or publication requested.');
+    } else if (command === 'sync') {
       const vaultDir =
         process.env.VAULT_DIR ||
         (process.env.VAULT_SUBPATH &&
@@ -372,7 +386,7 @@ if (main) {
         `Production inputs; code ${state.code.sha || 'uncommitted'}${state.code.dirty ? ' (local changes)' : ''}; content ${state.content.sha || 'uncommitted'}${state.content.dirty ? ' (local changes)' : ''}.`
       );
     } else {
-      throw new Error('Expected sync, assemble, preview, demo, or verify-production.');
+      throw new Error('Expected export, sync, assemble, preview, demo, or verify-production.');
     }
   } catch (error) {
     console.error(`Content preparation failed: ${error.message}`);
