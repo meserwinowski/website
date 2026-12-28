@@ -1,8 +1,59 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { resolve } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createPreviewServer } from '../preview/server.mjs';
-import { selectSources } from '../preview/sources.mjs';
+import { contentReceipt, selectSources } from '../preview/sources.mjs';
+
+it('issues a distinct receipt only for the exact reviewed code and staged content', () => {
+  const code = 'a'.repeat(40), base = 'b'.repeat(40), head = 'c'.repeat(40);
+  const review = { code, base, head, changed: 3, deleted: 1, withdrawn: 1 };
+  const first = contentReceipt(review, code, head);
+  expect(first).toContain(`Website content review: ${code} ${base} ${head} 3 1 1 `);
+  expect(contentReceipt(review, code, head)).not.toBe(first);
+  expect(() => contentReceipt(review, base, head)).toThrow();
+  expect(() => contentReceipt(review, code, base)).toThrow();
+  expect(() => contentReceipt({ ...review, changed: 0 }, code, head)).toThrow();
+  for (const held of [null, { hold: 'archive' }, { hold: 'private-only' }, { hold: 'unchanged' }])
+    expect(contentReceipt(held, code, head)).toMatch(/^Content preview only:/);
+});
+
+it.skipIf(process.platform === 'win32')('prints one content target only on a clean main build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'website-review-'));
+  try {
+    const root = join(dir, 'repo');
+    mkdirSync(join(root, 'preview'), { recursive: true });
+    copyFileSync('preview/website.sh', join(root, 'preview/website.sh'));
+    const code = '3'.repeat(40), base = '1'.repeat(40), head = '2'.repeat(40);
+    const receipt = contentReceipt({ code, base, head, changed: 3, deleted: 1, withdrawn: 1 }, code, head);
+    const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null', RECEIPT: receipt };
+    const run = (binary, ...args) => execFileSync(binary, args, { cwd: root, env, encoding: 'utf8' });
+    writeFileSync(join(dir, 'node'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'curl'), `#!/bin/bash
+case "$*" in
+  *"_flow-review.txt") echo "$RECEIPT" ;;
+  *"/open") echo "https://website.preview.mattserwinowski.com/" ;;
+esac
+`, { mode: 0o755 });
+    run('git', 'init', '--template=', '-q', '-b', 'main');
+    run('git', 'add', 'preview');
+    run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Test');
+    const build = () => run('bash', 'preview/website.sh', 'up');
+    expect(build()).toContain(`meserwinowski/website-content preview:${head.slice(0, 12)} -> main:${base.slice(0, 12)} | website:${code.slice(0, 12)} | 3 changed, 1 deleted, 1 withdrawn\n${receipt}\nPrivate preview:`);
+    expect(run('git', 'rev-parse', 'refs/website/content-preview')).toBe(run('git', 'rev-parse', 'HEAD'));
+    env.RECEIPT = 'Content preview only: private-only';
+    expect(build()).not.toContain('Website content review:');
+    expect(run('git', 'for-each-ref', 'refs/website/')).toBe('');
+    env.RECEIPT = receipt;
+    writeFileSync(join(root, 'unsaved'), 'local edit');
+    expect(build()).not.toContain('Website content review:');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('pairs staged writing only with clean main, preserving published inputs for code previews', () => {
   expect(selectSources('main', '')).toEqual({ cleanMain: true, content: 'preview' });

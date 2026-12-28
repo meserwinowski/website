@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { selectSources } from './sources.mjs';
+import { contentReceipt, selectSources } from './sources.mjs';
 
 if (process.platform !== 'linux') throw new Error('Run the preview inside the Linux website VM.');
 
@@ -40,6 +40,7 @@ try {
     'worker/src',
     'preview/server.mjs',
     'preview/sources.mjs',
+    'preview/website.sh',
     'public/.well-known/security.txt',
     'public/favicon.svg',
     'public/robots.txt',
@@ -88,6 +89,13 @@ try {
   cpSync('preview/Dockerfile', join(image, 'Dockerfile'));
   cpSync(join(site, 'preview/server.mjs'), join(image, 'server.mjs'));
   cpSync(join(site, 'dist'), join(image, 'dist'), { recursive: true });
+  if (cleanMain) {
+    const path = join(scratch, 'review.json');
+    const review = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+    const receipt = contentReceipt(review, git('-C', code, 'rev-parse', 'HEAD'),
+      git('-C', env.CONTENT_REPO_DIR, 'rev-parse', 'HEAD'));
+    writeFileSync(join(image, 'dist', '_flow-review.txt'), receipt, { flag: 'wx' });
+  }
   cpSync('preview/compose.yaml', join(image, 'compose.yaml'));
   execFileSync(
     'docker',

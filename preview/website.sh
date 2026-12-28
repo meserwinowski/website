@@ -7,15 +7,19 @@ unset DOCKER_CONTEXT
 export DOCKER_HOST=unix:///var/run/docker.sock COMPOSE_DISABLE_ENV_FILE=1
 compose=(docker compose --project-name flow-website-preview --file preview/compose.yaml)
 candidate=
+writing=
 
 case "${1:-}" in
   up)
     # A manual reopen or a dirty build must never qualify a commit for publication.
     git update-ref -d refs/website/preview
+    git update-ref -d refs/website/content-preview
     branch=$(git branch --show-current)
     changes=$(git status --porcelain --untracked-files=all)
     if [[ "$branch" == feat/* && -z "$changes" ]]; then
       candidate=$(git rev-parse HEAD)
+    elif [[ "$branch" == main && -z "$changes" ]]; then
+      writing=$(git rev-parse HEAD)
     fi
     node preview/build.mjs
     curl --noproxy '*' --fail --silent --show-error --max-time 5 -o /dev/null http://127.0.0.1:18180/
@@ -32,6 +36,7 @@ case "${1:-}" in
     ;;
   down)
     git update-ref -d refs/website/preview
+    git update-ref -d refs/website/content-preview
     "${compose[@]}" down --rmi local
     curl --noproxy '*' --fail --silent --max-time 3 -X POST http://127.0.0.1:18181/close || :
     exit 0
@@ -45,7 +50,19 @@ if ! link=$(curl -q --noproxy '*' -fs --max-time 10 -X POST http://127.0.0.1:181
   echo 'Private relay unavailable. Check the website preview adapter on the worker.' >&2
   exit 1
 fi
-if [[ -n "$candidate" ]]; then
+if [[ -n "$writing" && "$(git branch --show-current)" == main && "$(git rev-parse HEAD)" == "$writing" ]]; then
+  changes=$(git status --porcelain --untracked-files=all)
+  if [[ -z "$changes" ]]; then
+    receipt=$(curl -q --noproxy '*' -fsS --max-time 5 --max-filesize 512 http://127.0.0.1:18180/_flow-review.txt)
+    if [[ "$receipt" == 'Website content review: '* ]]; then
+      read -r _ _ _ code base head changed deleted withdrawn build <<< "$receipt"
+      git update-ref refs/website/content-preview "$writing"
+      printf 'meserwinowski/website-content preview:%s -> main:%s | website:%s | %s changed, %s deleted, %s withdrawn\n' \
+        "${head:0:12}" "${base:0:12}" "${code:0:12}" "$changed" "$deleted" "$withdrawn"
+    fi
+    printf '%s\n' "$receipt"
+  fi
+elif [[ -n "$candidate" ]]; then
   changes=$(git status --porcelain --untracked-files=all)
   if [[ -z "$changes" && "$(git rev-parse HEAD)" == "$candidate" &&
         "$(git branch --show-current)" == "$branch" ]]; then
