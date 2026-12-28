@@ -2,6 +2,14 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createPreviewServer } from '../preview/server.mjs';
+import { selectSources } from '../preview/sources.mjs';
+
+it('pairs staged writing only with clean main, preserving published inputs for code previews', () => {
+  expect(selectSources('main', '')).toEqual({ cleanMain: true, content: 'preview' });
+  for (const [branch, changes] of [['feat/header', ''], ['main', '?? new'], ['main', 'M file'], ['', '']]) {
+    expect(selectSources(branch, changes)).toEqual({ cleanMain: false, content: 'main' });
+  }
+});
 
 let server, base;
 beforeAll(async () => {

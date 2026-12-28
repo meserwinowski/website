@@ -38,11 +38,14 @@ fetching content or rebuilding. Use `/preview` for changes or a stopped containe
 
 The Linux guest needs Node.js, npm, Git, Python 3, Bash, curl, `ldd`, GNU
 `install`, Docker Compose and an approved workspace relay. Each `/preview` build
-fetches the two latest `main` tips through that relay. `preview/checkout.py`
-materializes shallow `website` and `website-content` checkouts in a private
-temporary directory. A clean `main` uses the fetched code. A feature branch
-or dirty checkout previews the current working files instead, preserving edits.
-Content always comes from the newly fetched private revision.
+fetches public `main` and one private content tip through the relay.
+`preview/checkout.py` verifies the branch labels and materializes shallow
+checkouts in a temporary directory. Clean `main` builds the fetched code
+with `website-content/preview`. Compare the reported content revision with
+the one staged in Obsidian. A feature branch or dirty checkout builds your
+working files with published `website-content/main` instead. Missing or
+mismatched inputs stop the build. Staged content is review-only; `/ship`
+continues to apply only to eligible code changes.
 
 The build runs fixture tests first, discards their output, then assembles
 listed content and builds Astro again. Only the second `dist/` enters the
