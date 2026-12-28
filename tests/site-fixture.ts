@@ -33,7 +33,7 @@ export const firstProject = publicProjects[0];
 const processor = await createMarkdownProcessor();
 export const projectHeadings = (await processor.render(firstProject.body)).metadata.headings;
 export const gift = siteData.archivePages[0];
-export const giftNote = readNote(resolve(contentRoot, 'pages', `${gift.entry}.md`));
+export const giftNote = gift && readNote(resolve(contentRoot, 'pages', `${gift.entry}.md`));
 export const cardManifest = JSON.parse(
   readFileSync(resolve('.site-content/.card-thumbnails.json'), 'utf8')
 );

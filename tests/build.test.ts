@@ -14,11 +14,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { execSync } from 'child_process';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { firstProject, gift, publicProjects, htmlEscape } from './site-fixture';
+import { firstProject, gift, publicProjects, htmlEscape, siteData } from './site-fixture';
 
 const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // All path expectations are rooted in the built site, because Astro's source
@@ -26,15 +25,6 @@ const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = resolve(projectDir, 'dist');
 
 describe('Build verification', () => {
-  // `astro build` is a real, multi-second build shelled out via execSync, so give
-  // it a generous timeout instead of Vitest's 5s default (which it sits right on).
-  it('astro build completes successfully', () => {
-    execSync('npm run build', {
-      cwd: projectDir,
-      stdio: 'pipe',
-    });
-  }, 60000);
-
   it('dist/index.html exists after build', () => {
     expect(existsSync(resolve(distDir, 'index.html'))).toBe(true);
   });
@@ -47,15 +37,17 @@ describe('Build verification', () => {
     expect(existsSync(resolve(distDir, 'posts', 'index.html'))).toBe(true);
   });
 
-  it('dist/about/index.html exists after build', () => {
-    expect(existsSync(resolve(distDir, 'about', 'index.html'))).toBe(true);
+  it('exposes About only when the assembled site lists it', () => {
+    expect(existsSync(resolve(distDir, 'about', 'index.html'))).toBe(
+      siteData.publishedPages.includes('about')
+    );
   });
 
   it('dist/archive/index.html exists after build', () => {
     expect(existsSync(resolve(distDir, 'archive', 'index.html'))).toBe(true);
   });
 
-  it('builds standalone content only under its archive slug', () => {
+  it.skipIf(!gift)('builds standalone content only under its archive slug', () => {
     expect(
       existsSync(resolve(distDir, 'archive', gift.slug, 'index.html')),
     ).toBe(true);
@@ -66,10 +58,10 @@ describe('Build verification', () => {
     expect(existsSync(resolve(distDir, 'projects', firstProject.id, 'index.html'))).toBe(true);
   });
 
-  it('does not build detail pages for planning-status projects', () => {
-    // Content with `status: planning` can appear in lists, but must not publish
-    // a standalone detail page until it is ready for readers.
+  it('keeps the draft index, draft project and its exclusive asset out of deployable builds', () => {
+    expect(existsSync(resolve(distDir, 'drafts'))).toBe(false);
     expect(existsSync(resolve(distDir, 'projects', 'private-draft', 'index.html'))).toBe(false);
+    expect(existsSync(resolve(distDir, 'assets', 'draft-only.svg'))).toBe(false);
   });
 
   it('dist/404.html exists after build', () => {
@@ -87,6 +79,8 @@ describe('Build verification', () => {
       .join('\n');
 
     expect(sitemap).not.toContain('/archive/');
+    expect(sitemap).not.toContain('/drafts/');
+    expect(sitemap).not.toContain('/projects/private-draft/');
   });
 
   it('rss.xml contains the public project feed in newest-first order', () => {

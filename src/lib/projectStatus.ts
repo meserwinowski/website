@@ -15,3 +15,12 @@ export function isPublicProject(status: ProjectStatus): boolean {
 export function isArchivedProject(status: ProjectStatus): boolean {
   return status === 'archived';
 }
+
+export function isDraft(data: { status?: string; draft?: boolean }): boolean {
+  return data.status === 'draft' || data.draft === true;
+}
+
+export function showProject(data: { status: ProjectStatus; draft?: boolean }, preview: boolean) {
+  if (data.status === 'planning' || isArchivedProject(data.status)) return false;
+  return isDraft(data) ? preview : isPublicProject(data.status);
+}

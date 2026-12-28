@@ -11,6 +11,7 @@
 import SocialLinks from './SocialLinks.astro';
 import ThemeToggle from './ThemeToggle.astro';
 import { siteData } from '../lib/siteData';
+import { isPreview } from '../lib/buildMode.mjs';
 
 interface Props {
   publicSite?: string;
@@ -24,7 +25,8 @@ const navLinks = [
   { href: '/', label: 'Home' },
   { href: '/projects/', label: 'Projects' },
   // { href: '/posts', label: 'Posts' },  // Uncomment when posts content is ready
-  { href: '/about/', label: 'About' },
+  ...(isPreview && !publicSite ? [{ href: '/drafts/', label: 'Drafts' }] : []),
+  ...(siteData.publishedPages.includes('about') ? [{ href: '/about/', label: 'About' }] : []),
 ];
 
 // Normalize trailing slashes so `/projects` and `/projects/` highlight the same

@@ -11,6 +11,7 @@ import tailwindcss from '@tailwindcss/vite';
 import sitemap from '@astrojs/sitemap';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPreview } from './src/lib/buildMode.mjs';
 import remarkObsidianCallouts from './src/plugins/remark-obsidian-callouts.mjs';
 import remarkObsidianEmbeds from './src/plugins/remark-obsidian-embeds.mjs';
 import remarkCollapsibleCode from './src/plugins/remark-collapsible-code.mjs';
@@ -27,7 +28,7 @@ const projectDir = dirname(fileURLToPath(import.meta.url));
  */
 export default defineConfig({
   site: 'https://www.mattserwinowski.com',
-  integrations: [
+  integrations: isPreview ? [] : [
     sitemap({
       filter: (page) => !new URL(page).pathname.startsWith('/archive/'),
     }),

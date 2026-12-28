@@ -1,0 +1,46 @@
+---
+import { getCollection, render } from 'astro:content';
+import Layout from '../../layouts/Base.astro';
+import { isPreview } from '../../lib/buildMode.mjs';
+import { isDraft } from '../../lib/projectStatus';
+import { siteData } from '../../lib/siteData';
+
+export async function getStaticPaths() {
+  if (!isPreview) return [];
+  const pages = (await getCollection('pages')).filter((page) => isDraft(page.data));
+  const projects = (await getCollection('projects')).filter((project) => isDraft(project.data));
+  const links = [
+    ...projects.map(({ id, data }) => ({ href: `/projects/${id}/`, title: data.title })),
+    ...pages.map(({ id, data }) => ({
+      href: id === 'about' ? '/about/' : `/drafts/${id}/`,
+      title: data.title,
+    })),
+  ];
+  return [
+    { params: { slug: undefined }, props: { links } },
+    ...pages.filter(({ id }) => id !== 'about').map((page) => ({
+      params: { slug: page.id },
+      props: { page },
+    })),
+  ];
+}
+
+const { links, page } = Astro.props;
+const title = page?.data.title ?? 'Drafts';
+const Content = page ? (await render(page)).Content : null;
+---
+
+<Layout title={`${title} - ${siteData.name}`} description={page?.data.description}>
+  <article class="space-y-6">
+    {page && <a href="/drafts/">&larr; All drafts</a>}
+    <p class="text-sm text-[var(--color-muted)]">Private preview · Unpublished</p>
+    <h1 class="text-4xl font-bold">{title}</h1>
+    {Content ? <div class="prose"><Content /></div> : (
+      links.length ? (
+        <ul class="space-y-3">
+          {links.map(({ href, title }) => <li><a href={href}>{title}</a></li>)}
+        </ul>
+      ) : <p>No drafts in this snapshot.</p>
+    )}
+  </article>
+</Layout>

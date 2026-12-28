@@ -6,6 +6,7 @@ import ProjectMeta from './ProjectMeta.astro';
 import TableOfContents from './TableOfContents.astro';
 import Layout from '../layouts/Base.astro';
 import { estimateReadingTime } from '../lib/readingTime';
+import { isDraft } from '../lib/projectStatus';
 import { siteData } from '../lib/siteData';
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
 }
 
 const { project, backHref, backLabel, robots } = Astro.props;
+const status = isDraft(project.data) ? 'draft' : project.data.status;
 const { Content, headings } = await render(project);
 const tableOfContentsHeadings = headings.filter((heading) => (
   heading.slug && heading.depth >= 1 && heading.depth <= 3
@@ -51,7 +53,7 @@ const readingTime = estimateReadingTime(project.body);
         <div class="xl:hidden">
           <ProjectMeta
             variant="inline"
-            status={project.data.status}
+            status={status}
             tags={project.data.tags}
             date={project.data.date}
             repo={project.data.repo}
@@ -77,7 +79,7 @@ const readingTime = estimateReadingTime(project.body);
       <div class="sticky top-8">
         <ProjectMeta
           variant="rail"
-          status={project.data.status}
+          status={status}
           tags={project.data.tags}
           date={project.data.date}
           repo={project.data.repo}
