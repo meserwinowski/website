@@ -54,11 +54,8 @@ if [[ -n "$writing" && "$(git branch --show-current)" == main && "$(git rev-pars
   changes=$(git status --porcelain --untracked-files=all)
   if [[ -z "$changes" ]]; then
     receipt=$(curl -q --noproxy '*' -fsS --max-time 5 --max-filesize 512 http://127.0.0.1:18180/_flow-review.txt)
-    if [[ "$receipt" == 'Website content review: '* ]]; then
-      read -r _ _ _ code base head changed deleted withdrawn build <<< "$receipt"
+    if [[ "$receipt" == *$'\nFlow review: '* ]]; then
       git update-ref refs/website/content-preview "$writing"
-      printf 'meserwinowski/website-content preview:%s -> main:%s | website:%s | %s changed, %s deleted, %s withdrawn\n' \
-        "${head:0:12}" "${base:0:12}" "${code:0:12}" "$changed" "$deleted" "$withdrawn"
     fi
     printf '%s\n' "$receipt"
   fi
@@ -66,11 +63,14 @@ elif [[ -n "$candidate" ]]; then
   changes=$(git status --porcelain --untracked-files=all)
   if [[ -z "$changes" && "$(git rev-parse HEAD)" == "$candidate" &&
         "$(git branch --show-current)" == "$branch" ]]; then
-    printf 'Previewed commit: %s\n' "$candidate"
     parents=$(git show -s --format=%P "$candidate")
     if [[ "$parents" =~ ^[0-9a-f]{40}$ ]]; then
       git update-ref refs/website/preview "$candidate"
-      printf 'Website review: %s %s %s\n' "$parents" "$candidate" "$(git show -s --format=%s "$candidate")"
+      title=$(git show -s --format=%s "$candidate")
+      printf 'meserwinowski/website %s: %s\n' "${candidate:0:10}" "$title"
+      node -e 'const [base, head, title] = process.argv.slice(1);
+        console.log("Flow review: " + JSON.stringify({version:1,type:"git",workspace:"website",base,head,title}))' \
+        "$parents" "$candidate" "$title"
     fi
   fi
 fi

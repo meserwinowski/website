@@ -56,6 +56,13 @@ An unchanged, draft-only, mixed or unreviewable archive change stays for
 feedback only. A replaced build or changed source needs a fresh `/preview`.
 The content path sends no code bundle and opens no public PR.
 
+The sandbox prints one versioned `Flow review:` record at the end of a
+successful review, just before the preview URL. Repeat the human target line
+in the summary, keeping the JSON private. `git` and `content` identify
+distinct reviews. A `held` record explains why the preview is feedback only,
+including new policy decisions unknown to this checkout. The marker exists
+only in the disposable preview image for writing reviews.
+
 `status: draft` or `draft: true` marks private writing. In preview mode the
 Projects list and detail pages show draft badges, and `/drafts/` links to
 draft projects and standalone pages. For example, a draft `pages/posts/hello.md`

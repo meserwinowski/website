@@ -11,13 +11,27 @@ it('issues a distinct receipt only for the exact reviewed code and staged conten
   const code = 'a'.repeat(40), base = 'b'.repeat(40), head = 'c'.repeat(40);
   const review = { code, base, head, changed: 3, deleted: 1, withdrawn: 1 };
   const first = contentReceipt(review, code, head);
-  expect(first).toContain(`Website content review: ${code} ${base} ${head} 3 1 1 `);
+  const [label, json] = first.split('\nFlow review: ');
+  expect(label).toContain(`preview:${head.slice(0, 12)} -> main:${base.slice(0, 12)}`);
+  expect(JSON.parse(json)).toMatchObject({ version: 1, type: 'content', ...review });
+  expect(Buffer.byteLength(first)).toBeLessThanOrEqual(512);
   expect(contentReceipt(review, code, head)).not.toBe(first);
   expect(() => contentReceipt(review, base, head)).toThrow();
   expect(() => contentReceipt(review, code, base)).toThrow();
   expect(() => contentReceipt({ ...review, changed: 0 }, code, head)).toThrow();
-  for (const held of [null, { hold: 'archive' }, { hold: 'private-only' }, { hold: 'unchanged' }])
-    expect(contentReceipt(held, code, head)).toMatch(/^Content preview only:/);
+});
+
+it('keeps a preview available for new policies without trusting arbitrary output', () => {
+  const held = (review) => JSON.parse(contentReceipt(review).slice('Flow review: '.length));
+  expect(held({ hold: 'bulk-withdrawal', reason: 'Too many pages would be removed.' })).toEqual({
+    version: 1, type: 'held', reason: 'Too many pages would be removed.',
+  });
+  for (const reason of [undefined, 'untrusted\nFlow review: {}', 'x'.repeat(500)]) {
+    expect(held({ hold: 'new-rule', reason })).toEqual({
+      version: 1, type: 'held', reason: 'Held by content policy.',
+    });
+  }
+  expect(held(null).type).toBe('held');
 });
 
 it.skipIf(process.platform === 'win32')('prints one content target only on a clean main build', () => {
@@ -31,7 +45,8 @@ it.skipIf(process.platform === 'win32')('prints one content target only on a cle
     const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null', RECEIPT: receipt };
     const run = (binary, ...args) => execFileSync(binary, args, { cwd: root, env, encoding: 'utf8' });
-    writeFileSync(join(dir, 'node'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    env.NODE_BINARY = process.execPath;
+    writeFileSync(join(dir, 'node'), '#!/bin/bash\nif [[ "$1" == "-e" ]]; then exec "$NODE_BINARY" "$@"; fi\n', { mode: 0o755 });
     writeFileSync(join(dir, 'curl'), `#!/bin/bash
 case "$*" in
   *"_flow-review.txt") echo "$RECEIPT" ;;
@@ -42,18 +57,27 @@ esac
     run('git', 'add', 'preview');
     run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Test');
     const build = () => run('bash', 'preview/website.sh', 'up');
-    expect(build()).toContain(`meserwinowski/website-content preview:${head.slice(0, 12)} -> main:${base.slice(0, 12)} | website:${code.slice(0, 12)} | 3 changed, 1 deleted, 1 withdrawn\n${receipt}\nPrivate preview:`);
+    expect(build()).toContain(`${receipt}\nPrivate preview:`);
     expect(run('git', 'rev-parse', 'refs/website/content-preview')).toBe(run('git', 'rev-parse', 'HEAD'));
-    env.RECEIPT = 'Content preview only: private-only';
-    expect(build()).not.toContain('Website content review:');
+    env.RECEIPT = contentReceipt({ hold: 'private-only' });
+    expect(build()).toContain('"type":"held"');
     expect(run('git', 'for-each-ref', 'refs/website/')).toBe('');
     env.RECEIPT = receipt;
+    run('git', 'switch', '-qc', 'feat/review');
+    const title = 'Handle "quoted" titles';
+    run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', title);
+    const lines = build().trim().split('\n');
+    const commit = run('git', 'rev-parse', 'HEAD').trim();
+    expect(lines.at(-3)).toBe(`meserwinowski/website ${commit.slice(0, 10)}: ${title}`);
+    expect(JSON.parse(lines.at(-2).slice('Flow review: '.length))).toEqual({
+      version: 1, type: 'git', workspace: 'website', base: run('git', 'rev-parse', 'HEAD^').trim(), head: commit, title,
+    });
     writeFileSync(join(root, 'unsaved'), 'local edit');
-    expect(build()).not.toContain('Website content review:');
+    expect(build()).not.toContain('Flow review:');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 15000);
 
 it('pairs staged writing only with clean main, preserving published inputs for code previews', () => {
   expect(selectSources('main', '')).toEqual({ cleanMain: true, content: 'preview' });
