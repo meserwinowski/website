@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -19,8 +20,8 @@ afterEach(() => {
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(mode = 'production') {
-  const root = mkdtempSync(join(tmpdir(), 'site-content-test-'));
+function fixture(mode = 'production', parent = tmpdir()) {
+  const root = mkdtempSync(join(parent, 'site-content-test-'));
   temporary.push(root);
   const source = join(root, 'input');
   cpSync(resolve('tests/fixtures/site'), source, { recursive: true });
@@ -31,23 +32,100 @@ function fixture(mode = 'production') {
 }
 
 describe('production content assembly', () => {
-  it('builds previews from real inputs without unlisted pages, draft assets or publishable provenance', () => {
+  it('builds drafts and their images only for private previews, excluding unlisted archives', () => {
     const options = fixture();
     assembleContent({ ...options, mode: 'preview' });
     const exists = (file) => existsSync(join(options.root, file));
     expect(exists('src/content/projects/example-project.md')).toBe(true);
     expect(exists('src/content/pages/about.md')).toBe(true);
     expect(exists('public/assets/example-project/hero.png')).toBe(true);
-    expect(exists('src/content/projects/private-draft.md')).toBe(false);
+    expect(exists('src/content/projects/private-draft.md')).toBe(true);
     expect(exists('src/content/projects/archived-project.md')).toBe(false);
     expect(exists('src/content/pages/archive/example-gift.md')).toBe(false);
     expect(exists('public/assets/gift')).toBe(false);
-    expect(exists('public/assets/draft-only.svg')).toBe(false);
+    expect(exists('public/assets/draft-only.svg')).toBe(true);
     const read = (file) =>
       JSON.parse(readFileSync(join(options.root, '.site-content', file), 'utf8'));
     expect(read('site.json').archivePages).toEqual([]);
     expect(read('provenance.json').mode).toBe('preview');
     expect(() => assembleContent({ ...fixture('demo'), mode: 'preview' })).toThrow(/demo fallback/);
+  });
+
+  it('renders draft links and badges privately and removes draft inputs on production assembly', () => {
+    // Keep the isolated preview under the same project as Astro's installed components.
+    mkdirSync('.astro', { recursive: true });
+    const options = fixture('production', resolve('.astro'));
+    const content = join(options.source, 'content');
+    const page = 'pages/posts/notes.md';
+    mkdirSync(join(content, 'pages/posts'));
+    writeFileSync(join(content, page), '---\ntitle: Notes\nstatus: draft\n---\nPreview text.');
+    options.manifest.documents.push({ path: page, assets: ['draft-only.svg'] });
+    writeFileSync(join(options.source, 'manifest.json'), JSON.stringify(options.manifest));
+    for (const name of ['pages/about.md', 'projects/example-project.md']) {
+      const file = join(content, name);
+      writeFileSync(file, readFileSync(file, 'utf8').replace('---', '---\ndraft: true'));
+    }
+    const exists = (name) => existsSync(join(options.root, name));
+    const privateFiles = [
+      `src/content/${page}`,
+      'src/content/pages/about.md',
+      'src/content/projects/example-project.md',
+      'public/assets/example-project/hero.png',
+      'public/assets/draft-only.svg',
+    ];
+    assembleContent({ ...options, mode: 'preview' });
+    for (const name of privateFiles) expect(exists(name)).toBe(true);
+
+    for (const name of ['src', 'astro.config.mjs', 'package.json', 'tsconfig.json']) {
+      cpSync(resolve(name), join(options.root, name), {
+        recursive: true,
+        filter: (file) => file !== resolve('src/content'),
+      });
+    }
+    execFileSync(process.execPath, [resolve('node_modules/astro/bin/astro.mjs'), 'build'], {
+      cwd: options.root,
+      stdio: 'pipe',
+    });
+    const output = (path) => readFileSync(join(options.root, 'dist', path), 'utf8');
+    const index = output('drafts/index.html');
+    for (const route of ['projects/private-draft', 'projects/example-project', 'about']) {
+      expect(index).toContain(`href="/${route}/"`);
+      expect(output(`${route}/index.html`)).toContain('data-status="draft"');
+    }
+    expect(output('projects/index.html')).toContain('href="/projects/private-draft/"');
+    expect(output('index.html')).toContain('href="/drafts/"');
+    expect(index).toContain('href="/drafts/posts/notes/"');
+    expect(output('drafts/posts/notes/index.html')).toContain('Preview text.');
+    expect(index).toContain('noindex, nofollow');
+    expect(exists('dist/assets/draft-only.svg')).toBe(true);
+    expect(exists('dist/sitemap-index.xml')).toBe(false);
+    expect(output('rss.xml')).toContain('/projects/older-project/');
+    expect(output('rss.xml')).not.toMatch(/projects\/(private-draft|example-project)\//);
+
+    assembleContent(options);
+    for (const name of privateFiles) expect(exists(name)).toBe(false);
+    const site = JSON.parse(readFileSync(join(options.root, '.site-content/site.json'), 'utf8'));
+    expect(site.publishedPages).not.toContain('about');
+  }, 60000);
+
+  it('refuses ambiguous draft flags instead of making the page public', () => {
+    const options = fixture();
+    const file = join(options.source, 'content/pages/about.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('---', '---\ndraft: "true"'));
+    expect(() => assembleContent(options)).toThrow(/boolean draft flag/);
+  });
+
+  it('keeps a draft archive out of both builds, including its registry data and media', () => {
+    const options = fixture();
+    const file = join(options.source, 'content/pages/archive/example-gift.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('---', '---\nstatus: draft'));
+    for (const mode of ['preview', 'production']) {
+      assembleContent({ ...options, mode });
+      expect(existsSync(join(options.root, 'public/assets/gift'))).toBe(false);
+      const site = JSON.parse(readFileSync(join(options.root, '.site-content/site.json'), 'utf8'));
+      expect(site.archivePages).toEqual([]);
+      expect(site.publishedPages).toEqual(['about']);
+    }
   });
 
   it('publishes only eligible content and assets and removes stale outputs', () => {

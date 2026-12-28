@@ -12,7 +12,8 @@
 import { getCollection } from 'astro:content';
 import Layout from '../layouts/Base.astro';
 import ProjectCard from '../components/ProjectCard.astro';
-import { isPublicProject } from '../lib/projectStatus';
+import { isDraft, showProject } from '../lib/projectStatus';
+import { isPreview } from '../lib/buildMode.mjs';
 import { siteData } from '../lib/siteData';
 
 /** How many public projects to surface before sending readers to /projects/. */
@@ -23,9 +24,7 @@ const RECENT_LIMIT = 3;
 // src/content.config.ts. There is no runtime CMS call after the static build.
 const allProjects = await getCollection('projects');
 const recentProjects = allProjects
-  // Match the detail route's public-project rule: only done/ongoing projects
-  // should appear in navigation or receive generated project pages.
-  .filter((project) => isPublicProject(project.data.status))
+  .filter((project) => showProject(project.data, isPreview))
   // Newest first keeps the landing page feeling like a lightweight activity log.
   .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
   .slice(0, RECENT_LIMIT);
@@ -54,7 +53,7 @@ const recentProjects = allProjects
             href={`/projects/${project.id}/`}
             title={project.data.title}
             description={project.data.description}
-            status={project.data.status}
+            status={isDraft(project.data) ? 'draft' : project.data.status}
             tags={project.data.tags}
             thumbnail={project.data.thumbnail}
             date={project.data.date}

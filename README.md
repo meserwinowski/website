@@ -47,8 +47,16 @@ working files with published `website-content/main` instead. Missing or
 mismatched inputs stop the build. Staged content is review-only; `/ship`
 continues to apply only to eligible code changes.
 
+`status: draft` or `draft: true` marks private writing. In preview mode the
+Projects list and detail pages show draft badges, and `/drafts/` links to
+draft projects and standalone pages. For example, a draft `pages/posts/hello.md`
+renders at `/drafts/posts/hello/`. Planning and archive entries stay excluded
+from previews. RSS stays public-only and preview builds omit the sitemap.
+Production and demo assembly exclude drafts and their exclusive assets, even
+if the page is listed in `site.json`. The public Posts page remains a placeholder.
+
 The build runs fixture tests first, discards their output, then assembles
-listed content and builds Astro again. Only the second `dist/` enters the
+the private preview and builds Astro again. Only the second `dist/` enters the
 read-only `FROM scratch` container on guest loopback 18180. The working
 checkout's content and dependencies stay untouched. The private tree includes
 unpublished source, so run this only in the authorized website VM. Never
@@ -232,7 +240,7 @@ never `.git` or workflow files. Review, commit and push that **private** export 
 release through hosted CI. Code commits belong here; never force-add authored
 inputs to this public repository.
 
-Assembly stages only `completed`/`ongoing` and `archived` projects, allowlisted
+Production assembly stages only non-draft `completed`/`ongoing` and `archived` projects, allowlisted
 pages, and their associated assets into ignored `src/content/` and
 `public/assets/`. Draft-only images are not shipped. Missing sources/required
 pages/assets and conversion failures block preparation instead of reusing stale
@@ -392,7 +400,7 @@ two endpoints: `/now-playing` and `/liked-songs`.
 - **Worker code + full setup:** [`worker/README.md`](worker/README.md) (create the
   Spotify app, mint the refresh token, store secrets, deploy, add the rate-limit rule)
 - **Frontend widgets:** `src/components/NowPlaying.astro` and
-  `src/components/LikedSongs.astro` (mounted in `src/pages/about.astro`)
+  `src/components/LikedSongs.astro` (mounted in `src/pages/[page].astro`)
 - **Endpoint config:** `PUBLIC_NOW_PLAYING_URL` / `PUBLIC_LIKED_SONGS_URL` in
   `deploy.env`, each with a committed default in `src/config.ts`
 - **Scopes:** the refresh token needs `user-read-currently-playing`,
@@ -486,7 +494,7 @@ repo: "https://github.com/..."  # optional
 Your markdown content here...
 ```
 
-Only `completed` and `ongoing` projects appear on the home page, projects index,
+Only non-draft `completed` and `ongoing` projects appear on the public home page, projects index,
 live project routes, and RSS feed. Set a retired project's status to `archived`
 in the Obsidian vault to move it to `/archive/<slug>/`; the original
 `/projects/<slug>/` URL will return the normal 404 page. Archive routes are

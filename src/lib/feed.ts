@@ -1,5 +1,5 @@
 import { getCollection } from 'astro:content';
-import { isPublicProject } from './projectStatus';
+import { showProject } from './projectStatus';
 
 export interface FeedItem {
   title: string;
@@ -11,7 +11,7 @@ async function getProjectFeedItems(site: URL): Promise<FeedItem[]> {
   const projects = await getCollection('projects');
 
   return projects
-    .filter((project) => isPublicProject(project.data.status))
+    .filter((project) => showProject(project.data, false))
     .map((project) => ({
       title: project.data.title,
       pubDate: project.data.date,

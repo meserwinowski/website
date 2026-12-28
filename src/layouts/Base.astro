@@ -17,6 +17,7 @@ import ReadingProgress from '../components/ReadingProgress.astro';
 import CollapsibleDetails from '../components/CollapsibleDetails.astro';
 import { ClientRouter } from 'astro:transitions';
 import { siteData } from '../lib/siteData';
+import { isPreview } from '../lib/buildMode.mjs';
 
 interface Props {
   /** Full browser/tab title. Home uses just the name; other pages append the site name. */
@@ -92,7 +93,7 @@ const rssURL = new URL('/rss.xml', Astro.site);
 
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
-    {robots && <meta name="robots" content={robots} />}
+    {(isPreview || robots) && <meta name="robots" content={isPreview ? 'noindex, nofollow' : robots} />}
     <link rel="canonical" href={canonicalURL.href} />
     <link rel="alternate" type="application/rss+xml" title={`${siteData.name} RSS feed`} href={rssURL.href} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
