@@ -47,6 +47,11 @@ def checkout(bundle, destination, content):
             git("read-tree", "HEAD")
             git("checkout-index", "-a")
             revisions[name] = sha
+        if "website-content/review" in files.namelist():
+            data = files.read("website-content/review")
+            if content != "preview" or len(data) > 512:
+                raise ValueError("Unexpected content review")
+            (destination / "review.json").write_bytes(data)
     return revisions
 
 
