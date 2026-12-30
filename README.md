@@ -237,6 +237,8 @@ stays unrestricted for admin/recovery. If you ever change the rsync flags in `de
 
 ### Content Sync
 
+For an isolated export on Linux, macOS or Windows, use `npm run content:export -- <website-folder> <empty-output> [drawing-exports]` after `npm ci`. Supply the folder containing `projects/`, `pages/` and `site.json`, plus an existing empty output directory outside the website checkout and vault. The optional final directory supplies shared drawing exports. The command runs the same validator, Markdown normalization and image processing as sync. It writes only the four export paths, without assembling Astro inputs, opening Git, or publishing. Use a fresh directory for every attempt and discard failed output.
+
 ```bash
 npm run sync   # Pull latest content from Obsidian vault
 ```
@@ -291,6 +293,7 @@ than the vault source are skipped, so re-syncing is fast and only new or changed
 images are re-copied/reconverted. The sync searches the website content folder and an optional shared
 Excalidraw export folder (`EXCALIDRAW_SUBPATH` in `deploy.env`), so Excalidraw
 exports can live in a central drawing folder while page Markdown stays with the vault.
+Exact relative paths take precedence. For basename matches the exporter searches the website's `images/` first, then other website files, then the shared drawing folder. If different files tie at the same priority, use one of the explicit paths shown in the error.
 During build, `src/plugins/remark-obsidian-embeds.mjs` rewrites those embeds to
 normal `<img>` tags — stamping intrinsic `width`/`height` (to reserve layout
 space and avoid shift), inlining a tiny blur-up placeholder, and lazy-loading
@@ -553,7 +556,7 @@ A project's `thumbnail` is any path served from `public/`. The convention is to 
 | `scripts/dispatch-private-deploy.mjs` | Requests private publication for the exact tested, still-current public main SHA |
 | `scripts/sync-obsidian-assets.mjs` | Shared embed/thumbnail asset resolution and incremental copying; the content pipeline supplies its private asset destination |
 | `scripts/generate-card-thumbnails.mjs` | Build-time (`prebuild`) step that emits small 16:9 `400w`/`800w` WebP derivatives + a manifest (srcset, dimensions, blur-up LQIP) so project cards don't download full-size thumbnails; derivatives are gitignored and regenerated each build |
-| `scripts/strip-image-metadata.mjs` | Strips EXIF/GPS metadata from raster images in `public/assets/`, auto-orients them (baking in EXIF rotation), downscales any image over a 2048px longest edge, re-encodes each to match its file extension (repairing mislabeled formats), and converts `.heic`/`.heif` to `.webp` (via `sips` on macOS, since sharp can't decode HEIC) so the photos render fast in browsers |
+| `scripts/strip-image-metadata.mjs` | Strips EXIF/GPS metadata, applies orientation, limits the longest edge to 2048px and converts HEIC/HEIF to WebP. When sharp lacks HEVC support, `heic-decode` supplies the pixels on all platforms. |
 | `scripts/sync-content.sh` / `scripts/sync-content.ps1` | Pull markdown content from the Obsidian vault |
 | `scripts/spotify-refresh-token.mjs` | One-time OAuth helper that mints the Spotify refresh token for the widgets' Worker (scopes: currently-playing, recently-played, library-read) |
 | `scripts/deploy.sh` / `scripts/deploy.ps1` | Sync + build + rsync deployment scripts |

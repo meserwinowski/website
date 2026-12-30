@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import remarkObsidianEmbeds from '../src/plugins/remark-obsidian-embeds.mjs';
-import { syncObsidianAssets } from '../scripts/sync-obsidian-assets.mjs';
+import { resolveAssetReference, syncObsidianAssets } from '../scripts/sync-obsidian-assets.mjs';
 
 // The plugin derives a per-project asset folder from the content file's slug,
 // so embeds land in /assets/<slug>/ rather than the shared root. These
@@ -277,6 +277,33 @@ describe('Obsidian embed rendering', () => {
 });
 
 describe('Obsidian asset sync', () => {
+  it('honors exact paths and prefers website images, refusing conflicting ties', () => {
+    const root = mkdtempSync(join(tmpdir(), 'obsidian-priority-'));
+    try {
+      const website = join(root, 'website');
+      const shared = join(root, 'shared');
+      const resolveImage = (name) => resolveAssetReference([website, shared], name)?.sourcePath;
+      for (const dir of ['projects', 'images/a', 'images/b']) {
+        mkdirSync(join(website, dir), { recursive: true });
+      }
+      mkdirSync(join(shared, 'other'), { recursive: true });
+      writeFileSync(join(shared, 'other/pic.jpg'), 'shared');
+      writeFileSync(join(website, 'projects/pic.jpg'), 'old');
+      expect(resolveImage('pic.jpg')).toBe(join(website, 'projects/pic.jpg'));
+      writeFileSync(join(website, 'images/a/pic.jpg'), 'current');
+      expect(resolveImage('pic.jpg')).toBe(join(website, 'images/a/pic.jpg'));
+      expect(resolveImage('projects/pic.jpg')).toBe(join(website, 'projects/pic.jpg'));
+      expect(resolveImage('other/pic.jpg')).toBe(join(shared, 'other/pic.jpg'));
+      writeFileSync(join(website, 'images/b/pic.jpg'), 'current');
+      expect(resolveImage('pic.jpg')).toBe(join(website, 'images/a/pic.jpg'));
+      writeFileSync(join(website, 'images/b/pic.jpg'), 'different');
+      expect(() => resolveImage('pic.jpg')).toThrow(/images\/a\/pic.jpg, images\/b\/pic.jpg/);
+      expect(resolveImage('images/b/pic.jpg')).toBe(join(website, 'images/b/pic.jpg'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('copies only renderable embeds, grouped under the project folder', () => {
     const root = mkdtempSync(join(tmpdir(), 'obsidian-sync-'));
     const vaultDir = join(root, 'vault');

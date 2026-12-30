@@ -7,12 +7,9 @@
  * caps the longest edge so mobile browsers do less download and decode work.
  *
  * Node APIs used here:
- *  - `execFileSync` runs macOS `sips` as a child process when sharp cannot
- *    decode HEIC directly.
  *  - synchronous `fs` helpers are fine for this one-shot maintenance script and
  *    make each read/write/delete happen in a clear order.
- *  - `path`, `os.tmpdir()`, and `fileURLToPath(import.meta.url)` provide
- *    portable paths for repo files, scratch conversion files, and ESM modules.
+ *  - `path` and `fileURLToPath(import.meta.url)` resolve ESM paths.
  *
  * sharp APIs used here:
  *  - `.metadata()` inspects EXIF/XMP/IPTC without rewriting pixels.
@@ -20,10 +17,8 @@
  *  - `.resize(..., fit: 'inside')` downsizes only images larger than the cap.
  *  - `.webp()` emits a web-native image while dropping original metadata.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 
@@ -152,47 +147,24 @@ export async function stripImageMetadata(imagesDir = resolve(repoRoot, 'public',
 /**
  * Convert a HEIC/HEIF file to a WebP buffer.
  *
- * sharp's prebuilt libheif ships without an HEVC decoder ("Support for this
- * compression format has not been built in"), so it can't read HEIC directly.
- * On macOS we fall back to `sips`, which decodes via the OS codecs, to produce a
- * PNG that sharp can then encode to WebP.
- *
- * `.rotate()` auto-orients from EXIF so any rotation is baked into the pixels;
- * the WebP we emit carries no orientation tag, so without this the photo would
- * render rotated (sips preserves the orientation tag in the intermediate PNG).
- * `.resize()` caps the dimensions so we don't ship 24-megapixel photos.
+ * Prebuilt sharp lacks an HEVC decoder. The portable libheif fallback applies
+ * HEIF container transforms and hands sharp oriented, metadata-free RGBA pixels.
  */
 async function convertToWebpBuffer(filePath) {
   const input = readFileSync(filePath);
 
-  try {
-    return await sharp(input)
-      .rotate()
+  const encode = (image) =>
+    image
       .resize({ width: maxImageEdge, height: maxImageEdge, fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 90 })
       .toBuffer();
-  } catch (sharpError) {
-    if (process.platform !== 'darwin') {
-      throw sharpError;
-    }
-
-    // `tmpdir()` asks the OS for its scratch area; `mkdtempSync` creates a
-    // private subfolder there so parallel conversions do not collide.
-    const tmpDir = mkdtempSync(join(tmpdir(), 'heic-convert-'));
-    const pngPath = join(tmpDir, 'frame.png');
-
-    try {
-      // `execFileSync` runs the command without a shell, so arguments are passed
-      // directly to `sips` rather than being re-parsed by shell expansion.
-      execFileSync('sips', ['-s', 'format', 'png', filePath, '--out', pngPath], { stdio: 'ignore' });
-      return await sharp(readFileSync(pngPath))
-        .rotate()
-        .resize({ width: maxImageEdge, height: maxImageEdge, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 90 })
-        .toBuffer();
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
-    }
+  try {
+    return await encode(sharp(input).rotate());
+  } catch {
+    const { default: decode } = await import('heic-decode');
+    const { width, height, data } = await decode({ buffer: input });
+    const pixels = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    return encode(sharp(pixels, { raw: { width, height, channels: 4 } }));
   }
 }
 

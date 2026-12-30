@@ -15,6 +15,7 @@
     "preview:sandbox:reopen": "bash preview/website.sh reopen",
     "preview:sandbox:stop": "bash preview/website.sh down",
     "sync": "node scripts/run-local-script.mjs sync",
+    "content:export": "node scripts/content-pipeline.mjs export",
     "content:assemble": "node scripts/content-pipeline.mjs assemble",
     "demo": "node scripts/content-pipeline.mjs demo",
     "verify:production": "node scripts/content-pipeline.mjs verify-production",
@@ -39,6 +40,7 @@
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@types/node": "^24.13.1",
+    "heic-decode": "2.1.0",
     "vitest": "^4.1.8",
     "wrangler": "^4.0.0",
     "yaml": "^2.9.1"
