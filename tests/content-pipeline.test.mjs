@@ -207,7 +207,7 @@ describe('vault publishing export', () => {
     return { vaultDir: vault, destination };
   }
 
-  it('exports phone photos and shared drawings without touching the source or configured checkout', async () => {
+  it('exports phone photos and shared drawings from a draft for private preview only', async () => {
     const { vaultDir, destination } = vaultFixture();
     const drawings = join(dirname(vaultDir), 'drawings');
     const output = join(dirname(vaultDir), 'output');
@@ -218,7 +218,8 @@ describe('vault publishing export', () => {
     const original = readFileSync('tests/fixtures/rotation.heic');
     writeFileSync(photo, original);
     writeFileSync(join(drawings, 'map.excalidraw.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
-    const text = `${readFileSync(note, 'utf8')}\n\t- list\n![[phone.HEIC|200]]\n![[map.excalidraw]]`;
+    const draft = readFileSync(note, 'utf8').replace('---', '---\ndraft: true');
+    const text = `${draft}\n\t- list\n![[phone.HEIC|200]]\n![[map.excalidraw]]`;
     writeFileSync(note, text);
     const run = () =>
       execFileSync(
@@ -244,6 +245,18 @@ describe('vault publishing export', () => {
     expect(readFileSync(photo).equals(original)).toBe(true);
     expect(existsSync(join(destination, 'manifest.json'))).toBe(false);
     expect(() => run()).toThrow(/empty export directory/);
+
+    const root = join(dirname(vaultDir), 'site');
+    for (const mode of ['preview', 'production']) {
+      assembleContent({ source: output, root, mode });
+      for (const path of [
+        'src/content/projects/example-project.md',
+        'public/assets/example-project/phone.webp',
+        'public/assets/example-project/map.svg',
+      ]) {
+        expect(existsSync(join(root, path))).toBe(mode === 'preview');
+      }
+    }
   });
 
   it('keeps the prior export intact when a referenced phone image cannot be decoded', async () => {
