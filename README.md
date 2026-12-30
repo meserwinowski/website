@@ -38,14 +38,41 @@ fetching content or rebuilding. Use `/preview` for changes or a stopped containe
 
 The Linux guest needs Node.js, npm, Git, Python 3, Bash, curl, `ldd`, GNU
 `install`, Docker Compose and an approved workspace relay. Each `/preview` build
-fetches the two latest `main` tips through that relay. `preview/checkout.py`
-materializes shallow `website` and `website-content` checkouts in a private
-temporary directory. A clean `main` uses the fetched code. A feature branch
-or dirty checkout previews the current working files instead, preserving edits.
-Content always comes from the newly fetched private revision.
+fetches public `main` and one private content tip through the relay.
+`preview/checkout.py` verifies the branch labels and materializes shallow
+checkouts in a temporary directory. Clean `main` builds the fetched code
+with `website-content/preview`. Compare the reported content revision with
+the one staged in Obsidian. A feature branch or dirty checkout builds your
+working files with published `website-content/main` instead. Missing or
+mismatched inputs stop the build.
+
+Content shipping requires separate Host activation. On clean `main`, a
+publishable preview prints one line identifying the private target, staged
+revision, current private base, public code and removal counts. Review that
+line and the site before using `/ship` alone in the same session and on the
+same device. Deleted files count physical removals; withdrawals count public
+documents leaving the site, including a project changed back to draft.
+An unchanged, draft-only, mixed or unreviewable archive change stays for
+feedback only. A replaced build or changed source needs a fresh `/preview`.
+The content path sends no code bundle and opens no public PR.
+
+The sandbox prints one versioned `Flow review:` record at the end of a
+successful review, just before the preview URL. Repeat the human target line
+in the summary, keeping the JSON private. `git` and `content` identify
+distinct reviews. A `held` record explains why the preview is feedback only,
+including new policy decisions unknown to this checkout. The marker exists
+only in the disposable preview image for writing reviews.
+
+`status: draft` or `draft: true` marks private writing. In preview mode the
+Projects list and detail pages show draft badges, and `/drafts/` links to
+draft projects and standalone pages. For example, a draft `pages/posts/hello.md`
+renders at `/drafts/posts/hello/`. Planning and archive entries stay excluded
+from previews. RSS stays public-only and preview builds omit the sitemap.
+Production and demo assembly exclude drafts and their exclusive assets, even
+if the page is listed in `site.json`. The public Posts page remains a placeholder.
 
 The build runs fixture tests first, discards their output, then assembles
-listed content and builds Astro again. Only the second `dist/` enters the
+the private preview and builds Astro again. Only the second `dist/` enters the
 read-only `FROM scratch` container on guest loopback 18180. The working
 checkout's content and dependencies stay untouched. The private tree includes
 unpublished source, so run this only in the authorized website VM. Never
@@ -231,7 +258,7 @@ never `.git` or workflow files. Review, commit and push that **private** export 
 release through hosted CI. Code commits belong here; never force-add authored
 inputs to this public repository.
 
-Assembly stages only `completed`/`ongoing` and `archived` projects, allowlisted
+Production assembly stages only non-draft `completed`/`ongoing` and `archived` projects, allowlisted
 pages, and their associated assets into ignored `src/content/` and
 `public/assets/`. Draft-only images are not shipped. Missing sources/required
 pages/assets and conversion failures block preparation instead of reusing stale
@@ -392,7 +419,7 @@ two endpoints: `/now-playing` and `/liked-songs`.
 - **Worker code + full setup:** [`worker/README.md`](worker/README.md) (create the
   Spotify app, mint the refresh token, store secrets, deploy, add the rate-limit rule)
 - **Frontend widgets:** `src/components/NowPlaying.astro` and
-  `src/components/LikedSongs.astro` (mounted in `src/pages/about.astro`)
+  `src/components/LikedSongs.astro` (mounted in `src/pages/[page].astro`)
 - **Endpoint config:** `PUBLIC_NOW_PLAYING_URL` / `PUBLIC_LIKED_SONGS_URL` in
   `deploy.env`, each with a committed default in `src/config.ts`
 - **Scopes:** the refresh token needs `user-read-currently-playing`,
@@ -486,7 +513,7 @@ repo: "https://github.com/..."  # optional
 Your markdown content here...
 ```
 
-Only `completed` and `ongoing` projects appear on the home page, projects index,
+Only non-draft `completed` and `ongoing` projects appear on the public home page, projects index,
 live project routes, and RSS feed. Set a retired project's status to `archived`
 in the Obsidian vault to move it to `/archive/<slug>/`; the original
 `/projects/<slug>/` URL will return the normal 404 page. Archive routes are

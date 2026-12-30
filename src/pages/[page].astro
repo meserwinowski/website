@@ -1,8 +1,8 @@
 ---
 /**
- * about.astro — Vault-authored About page.
+ * Vault-authored About page.
  *
- * File-based routing turns this file into `/about/`. The prose itself lives in
+ * Generate `/about/` only when the current build includes it. The prose lives in
  * the Obsidian vault, is synced into `src/content/pages/about.md`, and is read
  * through Astro Content Collections so frontmatter is validated before build.
  */
@@ -11,6 +11,11 @@ import Layout from '../layouts/Base.astro';
 import NowPlaying from '../components/NowPlaying.astro';
 import LikedSongs from '../components/LikedSongs.astro';
 import { siteData } from '../lib/siteData';
+import { isDraft } from '../lib/projectStatus';
+
+export function getStaticPaths() {
+  return siteData.publishedPages.includes('about') ? [{ params: { page: 'about' } }] : [];
+}
 
 // getCollection('pages') loads every generated page entry, including its
 // Zod-validated frontmatter. The `id` is derived from the Markdown filename, so
@@ -56,6 +61,7 @@ const heroTagline = aboutPage?.data.heroTagline ?? siteData.aboutTagline;
     <section class="mx-auto w-full min-w-0 max-w-[var(--width-prose)] space-y-8 xl:col-start-2">
       {/* Hero copy comes from page frontmatter when present, keeping vault metadata and page chrome together. */}
       <div class="space-y-2">
+        {aboutPage && isDraft(aboutPage.data) && <span class="status-badge" data-status="draft">Draft</span>}
         <h1 class="text-5xl font-bold tracking-tight">{heroName}</h1>
         <p class="text-xl font-medium text-[var(--color-accent)] italic">{heroTagline}</p>
       </div>

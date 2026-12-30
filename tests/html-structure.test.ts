@@ -19,6 +19,8 @@ import { resolve } from 'node:path';
 import { firstProject, gift, giftNote, htmlEscape, siteData, cardManifest, projectHeadings } from './site-fixture';
 
 const distDir = resolve(import.meta.dirname, '..', 'dist');
+const hasAbout = siteData.publishedPages.includes('about');
+let subpages: string[];
 let indexHtml: string;
 let projectsHtml: string;
 let postsHtml: string;
@@ -32,12 +34,12 @@ beforeAll(() => {
   indexHtml = readFileSync(resolve(distDir, 'index.html'), 'utf-8');
   projectsHtml = readFileSync(resolve(distDir, 'projects', 'index.html'), 'utf-8');
   postsHtml = readFileSync(resolve(distDir, 'posts', 'index.html'), 'utf-8');
-  aboutHtml = readFileSync(resolve(distDir, 'about', 'index.html'), 'utf-8');
-  archivedDadHtml = readFileSync(
-    resolve(distDir, 'archive', gift.slug, 'index.html'),
-    'utf-8',
-  );
+  aboutHtml = hasAbout ? readFileSync(resolve(distDir, 'about', 'index.html'), 'utf-8') : '';
+  archivedDadHtml = gift ? readFileSync(resolve(distDir, 'archive', gift.slug, 'index.html'), 'utf-8') : '';
   archiveHtml = readFileSync(resolve(distDir, 'archive', 'index.html'), 'utf-8');
+  subpages = [projectsHtml, postsHtml, archiveHtml];
+  if (hasAbout) subpages.push(aboutHtml);
+  if (gift) subpages.push(archivedDadHtml);
 });
 
 describe('HTML structure - index.html', () => {
@@ -69,7 +71,7 @@ describe('HTML structure - index.html', () => {
   });
 
   it('advertises the RSS feed', () => {
-    for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of [indexHtml, ...subpages]) {
       expect(html).toMatch(
         /<link[^>]*rel="alternate"[^>]*type="application\/rss\+xml"[^>]*href="https:\/\/www\.mattserwinowski\.com\/rss\.xml"/,
       );
@@ -110,11 +112,12 @@ describe('Navigation', () => {
     expect(indexHtml).toMatch(/href="\/"/);
     expect(indexHtml).toMatch(/href="\/projects\/"/);
     // Posts nav link is hidden until content exists
-    expect(indexHtml).toMatch(/href="\/about\/"/);
+    expect(indexHtml.includes('href="/about/"')).toBe(hasAbout);
+    expect(indexHtml).not.toContain('href="/drafts/"');
   });
 
   it('all pages have navigation', () => {
-    for (const html of [projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of subpages) {
       // A loop keeps the invariant readable: every subpage gets the same chrome.
       expect(html).toMatch(/<nav/);
       expect(html).toMatch(/<header/);
@@ -122,7 +125,7 @@ describe('Navigation', () => {
   });
 
   it('has a site-wide RSS icon that links directly to the feed', () => {
-    for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of [indexHtml, ...subpages]) {
       expect(html).toMatch(
         /<a[^>]*href="\/rss\.xml"[^>]*aria-label="Subscribe via RSS"/,
       );
@@ -139,7 +142,7 @@ describe('HTML structure - subpages', () => {
     expect(postsHtml).toContain(`<title>Posts - ${htmlEscape(siteData.name)}</title>`);
   });
 
-  it('about page has correct title', () => {
+  it.skipIf(!hasAbout)('about page has correct title', () => {
     expect(aboutHtml).toContain(`<title>About - ${htmlEscape(siteData.name)}</title>`);
   });
 
@@ -150,22 +153,22 @@ describe('HTML structure - subpages', () => {
     }
   });
 
-  it('about uses the wide reading layout (widget in the left gutter) with content-rail chrome', () => {
+  it.skipIf(!hasAbout)('about uses the wide reading layout (widget in the left gutter) with content-rail chrome', () => {
     // A bespoke container widens the symmetric gutters to 18rem so the
-    // now-playing widget has room (see about.astro `containerWidth`)...
+    // now-playing widget has room (see [page].astro `containerWidth`)...
     expect(aboutHtml).toContain('--container: calc(var(--width-prose) + (2 * (18rem + 2rem)))');
     // ...while chrome="project-detail" keeps the header/nav on the content rail.
     expect(aboutHtml).toContain('--chrome-container: var(--width-content)');
   });
 
   it('all pages have footer', () => {
-    for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of [indexHtml, ...subpages]) {
       expect(html).toMatch(/<footer/);
     }
   });
 
   it('all pages omit the footer subscription feature while retaining copyright and build metadata', () => {
-    for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of [indexHtml, ...subpages]) {
       const footer = html.match(/<footer\b[^>]*>[\s\S]*?<\/footer>/)?.[0] ?? '';
       expect(footer).not.toMatch(/id="subscribe|<form\b|<input\b|Subscribe/);
       expect(footer).toContain(htmlEscape(siteData.name));
@@ -175,7 +178,7 @@ describe('HTML structure - subpages', () => {
   });
 
   it('all pages have a back-to-top widget', () => {
-    for (const html of [indexHtml, projectsHtml, postsHtml, aboutHtml, archivedDadHtml, archiveHtml]) {
+    for (const html of [indexHtml, ...subpages]) {
       expect(html).toMatch(/id="back-to-top"/);
       expect(html).toMatch(/aria-label="Back to top"/);
     }
@@ -205,13 +208,13 @@ describe('Archive', () => {
     expect(indexHtml).not.toMatch(/href="\/archive\/"/);
   });
 
-  it('lists the standalone archive page', () => {
+  it.skipIf(!gift)('lists the standalone archive page', () => {
     expect(archiveHtml).toContain(`href="/archive/${gift.slug}/"`);
     expect(archiveHtml).toContain(htmlEscape(gift.title));
   });
 });
 
-describe('Archived gift page', () => {
+describe.skipIf(!gift)('Archived gift page', () => {
   it('has the expected title and birthday heading', () => {
     expect(archivedDadHtml).toContain(`<title>${htmlEscape(giftNote.data.title)}</title>`);
     expect(archivedDadHtml).toContain(`>${htmlEscape(gift.heading)}</h1>`);
@@ -277,7 +280,7 @@ describe('Archived gift page', () => {
   });
 });
 
-describe('Now-playing widget - About page only', () => {
+describe.skipIf(!hasAbout)('Now-playing widget - About page only', () => {
   it('About page renders the "What I\'m listening to" widget', () => {
     expect(aboutHtml).toMatch(/data-now-playing/);
     expect(aboutHtml).toContain("What I'm listening to");
@@ -303,7 +306,7 @@ describe('Now-playing widget - About page only', () => {
   });
 });
 
-describe('Liked Songs widget - About page only', () => {
+describe.skipIf(!hasAbout)('Liked Songs widget - About page only', () => {
   it('About page renders the "Liked Songs" widget', () => {
     expect(aboutHtml).toMatch(/data-liked-songs/);
     expect(aboutHtml).toContain('Liked Songs');

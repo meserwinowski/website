@@ -1,13 +1,14 @@
 ---
 import { getCollection } from 'astro:content';
 import ProjectDetail from '../../components/ProjectDetail.astro';
-import { isPublicProject } from '../../lib/projectStatus';
+import { showProject } from '../../lib/projectStatus';
+import { isPreview } from '../../lib/buildMode.mjs';
 
 export async function getStaticPaths() {
   const projects = await getCollection('projects');
 
   return projects
-    .filter((project) => isPublicProject(project.data.status))
+    .filter((project) => showProject(project.data, isPreview))
     .map((project) => ({
       params: { slug: project.id },
       props: { project },

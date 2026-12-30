@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
-import { isArchivedProject, isPublicProject } from '../src/lib/projectStatus.ts';
+import { isArchivedProject, isDraft, showProject } from '../src/lib/projectStatus.ts';
 import { pageSchema, projectSchema } from '../src/lib/contentSchemas.ts';
 import {
   extractEmbedTargets,
@@ -281,8 +281,9 @@ export function assembleContent({ source, root = repoRoot, mode = 'production' }
   }
   const site = JSON.parse(readFileSync(join(input, 'site.json'), 'utf8'));
   validateSite(site);
+  const unlisted = new Set(site.archivePages.map((page) => page.entry));
+  const hiddenPages = new Set();
   if (preview) {
-    const unlisted = new Set(site.archivePages.map((page) => page.entry));
     site.publishedPages = site.publishedPages.filter(
       (page) => !unlisted.has(page) && !page.startsWith('archive/')
     );
@@ -298,11 +299,21 @@ export function assembleContent({ source, root = repoRoot, mode = 'production' }
     seen.add(document.path);
     const path = safePath(join(input, 'content'), document.path);
     const note = readNote(path);
-    const published = document.path.startsWith('projects/')
-      ? isPublicProject(note.data.status) || (!preview && isArchivedProject(note.data.status))
-      : document.path.startsWith('pages/') &&
-        site.publishedPages.includes(document.path.slice(6, -3));
-    if (!published) continue;
+    if (note.data.draft !== undefined && typeof note.data.draft !== 'boolean') {
+      throw new Error(`Expected a boolean draft flag: ${document.path}`);
+    }
+    if (document.path.startsWith('projects/')) {
+      const archived = !preview && isArchivedProject(note.data.status) && !isDraft(note.data);
+      if (!archived && !showProject(note.data, preview)) continue;
+    } else if (document.path.startsWith('pages/')) {
+      const entry = document.path.slice(6, -3);
+      if (isDraft(note.data)) {
+        if (!preview || unlisted.has(entry) || entry.startsWith('archive/')) {
+          hiddenPages.add(entry);
+          continue;
+        }
+      } else if (!site.publishedPages.includes(entry)) continue;
+    } else continue;
     documents.push({ path, name: document.path });
     for (const asset of document.assets) {
       const path = safePath(join(input, 'assets'), asset);
@@ -312,6 +323,9 @@ export function assembleContent({ source, root = repoRoot, mode = 'production' }
       assets.add(asset);
     }
   }
+  // An explicit draft wins over the publication registry, including archive metadata.
+  site.publishedPages = site.publishedPages.filter((entry) => !hiddenPages.has(entry));
+  site.archivePages = site.archivePages.filter((page) => !hiddenPages.has(page.entry));
   for (const page of site.publishedPages) {
     if (!documents.some((document) => document.name === `pages/${page}.md`))
       throw new Error(`Missing published page: ${page}`);

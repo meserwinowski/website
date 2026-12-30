@@ -1,4 +1,4 @@
-"""Materialize the two main tips in a disposable Linux guest directory."""
+"""Materialize the approved preview inputs in a disposable Linux guest directory."""
 from pathlib import Path
 import os
 import re
@@ -7,13 +7,15 @@ import sys
 import zipfile
 
 
-def checkout(bundle, destination):
-    repos = ("website", "website-content")
+def checkout(bundle, destination, content):
+    repos = {"website": "main", "website-content": content}
     revisions = {}
     with zipfile.ZipFile(bundle) as files:
         if sum(f.file_size for f in files.infolist()) > 64 * 1024 * 1024:
             raise ValueError("Preview repositories exceed the transfer limit")
-        for name in repos:
+        for name, branch in repos.items():
+            if branch not in ("main", "preview") or files.read(f"{name}/branch") != branch.encode():
+                raise ValueError("Unexpected preview source branch")
             root = destination / name
             root.mkdir()
             sha = files.read(f"{name}/revision").decode("ascii")
@@ -28,7 +30,7 @@ def checkout(bundle, destination):
                     text=True,
                 ).strip()
 
-            git("init", "-q", "--template=", "-b", "main")
+            git("init", "-q", "--template=", "-b", branch)
             for item in files.infolist():
                 if not item.filename.startswith(f"{name}/objects/"):
                     continue
@@ -40,20 +42,29 @@ def checkout(bundle, destination):
                 with target.open("xb") as output:
                     output.write(files.read(item))
             (root / ".git/shallow").write_text(sha + "\n")
-            git("update-ref", "refs/heads/main", sha)
+            git("update-ref", f"refs/heads/{branch}", sha)
             git("fsck", "--connectivity-only", "--no-dangling")
             git("read-tree", "HEAD")
             git("checkout-index", "-a")
             revisions[name] = sha
+        if "website-content/review" in files.namelist():
+            data = files.read("website-content/review")
+            if content != "preview" or len(data) > 512:
+                raise ValueError("Unexpected content review")
+            (destination / "review.json").write_bytes(data)
     return revisions
 
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
+    content = sys.argv[2]
+    if content not in ("preview", "main"):
+        sys.exit("Unknown preview mode")
+    endpoint = "inputs-preview" if content == "preview" else "inputs"
     bundle = directory / "inputs.zip"
     subprocess.run(["curl", "-qfsS", "--noproxy", "*", "--max-time", "125",
                     "--max-filesize", str(64 * 1024 * 1024), "-X", "POST",
-                    "http://127.0.0.1:18181/inputs", "-o", bundle], check=True)
-    tips = checkout(bundle, directory)
+                    f"http://127.0.0.1:18181/{endpoint}", "-o", bundle], check=True)
+    tips = checkout(bundle, directory, content)
     bundle.unlink()
-    print("Fetched " + ", ".join(f"{k}/main {v[:12]}" for k, v in tips.items()))
+    print(f"Fetched website/main {tips['website'][:12]}, website-content/{content} {tips['website-content'][:12]}")
