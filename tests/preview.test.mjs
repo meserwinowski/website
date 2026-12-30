@@ -102,6 +102,19 @@ it('serves Astro index routes and static assets without caching a previous build
   expect(await page.text()).toBe(await (await fetch(`${base}/projects/`)).text());
   const icon = await fetch(`${base}/favicon.svg`, { method: 'HEAD' });
   expect(icon.headers.get('content-type')).toBe('image/svg+xml');
+  const instance = page.headers.get('x-flow-instance');
+  expect(instance).toBeTruthy();
+  expect(icon.headers.get('x-flow-instance')).toBe(instance);
+  const replacement = createPreviewServer(resolve('dist'));
+  try {
+    replacement.listen(0, '127.0.0.1');
+    await once(replacement, 'listening');
+    const url = `http://127.0.0.1:${replacement.address().port}/`;
+    const next = await fetch(url, { method: 'HEAD' });
+    expect(next.headers.get('x-flow-instance')).not.toBe(instance);
+  } finally {
+    replacement.close();
+  }
 });
 
 it('limits previews to built files and read-only requests', async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, relative, sep } from 'node:path';
@@ -22,6 +23,7 @@ const types = {
 
 // Resolve requests against the build manifest, never a browser-supplied filesystem path.
 export function createPreviewServer(root) {
+  const instance = randomUUID();
   const files = new Map();
   for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
@@ -37,6 +39,7 @@ export function createPreviewServer(root) {
 
   return createServer((req, res) => {
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
+    res.setHeader('x-flow-instance', instance);
     let file;
     try {
       file = files.get(decodeURIComponent(req.url.split('?')[0]));
