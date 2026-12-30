@@ -11,7 +11,7 @@ writing=
 
 case "${1:-}" in
   up)
-    # A manual reopen or a dirty build must never qualify a commit for publication.
+    # Clear stale review markers before attempting a fresh build.
     git update-ref -d refs/website/preview
     git update-ref -d refs/website/content-preview
     branch=$(git branch --show-current)
@@ -25,15 +25,6 @@ case "${1:-}" in
     curl --noproxy '*' --fail --silent --show-error --max-time 5 -o /dev/null http://127.0.0.1:18180/
     echo 'Website built with repository content: http://127.0.0.1:18180/'
     ;;
-  reopen)
-    if ! ports=$(docker ps --filter label=com.docker.compose.project=flow-website-preview \
-        --filter label=com.docker.compose.service=site --filter status=running \
-        --filter health=healthy --format '{{.Ports}}') ||
-       [[ "$ports" != '127.0.0.1:18180->8080/tcp' ]]; then
-      echo 'No healthy website preview on the expected port. Run /preview to build one.' >&2
-      exit 1
-    fi
-    ;;
   down)
     git update-ref -d refs/website/preview
     git update-ref -d refs/website/content-preview
@@ -41,7 +32,7 @@ case "${1:-}" in
     curl --noproxy '*' --fail --silent --max-time 3 -X POST http://127.0.0.1:18181/close || :
     exit 0
     ;;
-  *) echo 'Expected up, reopen or down' >&2; exit 2 ;;
+  *) echo 'Expected up or down' >&2; exit 2 ;;
 esac
 
 # The worker probes the site through the current editor relay before returning a link.
